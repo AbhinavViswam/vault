@@ -2,7 +2,7 @@
 
 > For any developer or AI assistant (Claude, Antigravity/Gemini, Cursor, Copilot…) picking up this
 > project. It describes **what is built, how it works, the rules that keep the money maths
-> correct, how to build/run, and what's next**. Last updated: 2026-12-02 (app version 1.2.0,
+> correct, how to build/run, and what's next**. Last updated: 2026-12-02 (app version 1.0.0,
 > database schema v8).
 
 ---
