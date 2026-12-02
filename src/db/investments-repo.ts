@@ -270,9 +270,30 @@ export async function renewInvestment(db: SQLiteDatabase, inv: InvestmentView) {
   });
 }
 
-/** Deletes an investment. Savings/interest entries it created stay in your history. */
-export async function removeInvestment(db: SQLiteDatabase, id: number) {
+/**
+ * Deletes an investment. With `undoFunding: true`, also removes the saving/interest
+ * transactions and pot withdrawals it (and its top-ups) created.
+ */
+export async function removeInvestment(
+  db: SQLiteDatabase,
+  id: number,
+  opts: { undoFunding?: boolean } = {}
+) {
   await db.withTransactionAsync(async () => {
+    if (opts.undoFunding) {
+      const inv = await db.getFirstAsync<Investment>('SELECT * FROM investments WHERE id = ?', id);
+      const topUps = await db.getAllAsync<InvestmentTopUp>(
+        'SELECT * FROM investment_topups WHERE investment_id = ?',
+        id
+      );
+      for (const t of topUps) {
+        if (t.transaction_id) await db.runAsync('DELETE FROM transactions WHERE id = ?', t.transaction_id);
+        if (t.funding_move_id) await db.runAsync('DELETE FROM pot_moves WHERE id = ?', t.funding_move_id);
+      }
+      if (inv?.saving_tx_id) await db.runAsync('DELETE FROM transactions WHERE id = ?', inv.saving_tx_id);
+      if (inv?.payout_tx_id) await db.runAsync('DELETE FROM transactions WHERE id = ?', inv.payout_tx_id);
+      if (inv?.funding_move_id) await db.runAsync('DELETE FROM pot_moves WHERE id = ?', inv.funding_move_id);
+    }
     await db.runAsync('DELETE FROM investment_topups WHERE investment_id = ?', id);
     await db.runAsync('DELETE FROM investments WHERE id = ?', id);
   });

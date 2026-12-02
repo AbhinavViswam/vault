@@ -3,8 +3,9 @@ import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
-import { Alert, Linking, Platform, ScrollView, View } from 'react-native';
+import { Linking, Platform, ScrollView, View } from 'react-native';
 
+import { showAlert } from '@/components/alert';
 import { ChoiceSheet, InfoRow, ListSection, NavRow, ToggleRow } from '@/components/list';
 import { SecuritySection } from '@/components/security-section';
 
@@ -59,7 +60,7 @@ export default function SettingsScreen() {
   async function onToggleFlag(key: ReminderFlag, enabled: boolean) {
     const ok = await setReminderFlag(db, key, enabled);
     if (!ok) {
-      Alert.alert('Notifications are off', 'Allow notifications for Vault in Android settings.');
+      showAlert('Notifications are off', 'Allow notifications for Vault in Android settings.');
     }
     notifyDataChanged();
   }
@@ -67,7 +68,7 @@ export default function SettingsScreen() {
   async function onToggleReminder(enabled: boolean, time?: string) {
     const ok = await setCheckinReminder(db, enabled, time);
     if (!ok) {
-      Alert.alert(
+      showAlert(
         'Notifications are off',
         'Allow notifications for Vault in Android settings to get your daily reminders.'
       );
@@ -82,7 +83,7 @@ export default function SettingsScreen() {
     try {
       await task();
     } catch (e) {
-      Alert.alert(failTitle, errorMessage(e));
+      showAlert(failTitle, errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -101,7 +102,7 @@ export default function SettingsScreen() {
   // ── Google Drive ────────────────────────────────────────────────
 
   function confirmPull(when?: string) {
-    Alert.alert(
+    showAlert(
       'Restore from Google Drive?',
       `The Drive backup${when ? ` from ${formatWhen(when)}` : ''} will replace everything on this device.`,
       [
@@ -112,7 +113,7 @@ export default function SettingsScreen() {
           onPress: () =>
             run(async () => {
               await pullFromDrive(db);
-              Alert.alert('Restored', 'Your data now matches Google Drive.');
+              showAlert('Restored', 'Your data now matches Google Drive.');
             }, 'Restore failed'),
         },
       ]
@@ -120,7 +121,7 @@ export default function SettingsScreen() {
   }
 
   function confirmOverwriteDrive() {
-    Alert.alert(
+    showAlert(
       'Overwrite Google Drive?',
       "Drive's copy will be replaced with this device's data.",
       [
@@ -138,7 +139,7 @@ export default function SettingsScreen() {
     run(async () => {
       const result = await connectGoogleDrive(db);
       if (result.status === 'remote-exists') {
-        Alert.alert(
+        showAlert(
           'Backup found on Google Drive',
           `Drive already has Vault data from ${formatWhen(result.remote.modifiedTime)}. Which copy do you want to keep?`,
           [
@@ -154,7 +155,7 @@ export default function SettingsScreen() {
     run(async () => {
       const result = await pushToDrive(db);
       if (result === 'conflict') {
-        Alert.alert(
+        showAlert(
           'Drive has newer changes',
           'Another device updated your Google Drive backup. Choose which copy to keep.',
           [
@@ -168,7 +169,7 @@ export default function SettingsScreen() {
   }
 
   function onDisconnect() {
-    Alert.alert('Disconnect Google Drive?', 'Your data stays on this device and in Drive.', [
+    showAlert('Disconnect Google Drive?', 'Your data stays on this device and in Drive.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Disconnect', style: 'destructive', onPress: () => run(() => disconnectGoogleDrive(db), 'Error') },
     ]);
@@ -188,12 +189,12 @@ export default function SettingsScreen() {
     try {
       picked = await pickBackupFile();
     } catch (e) {
-      Alert.alert('Restore failed', errorMessage(e));
+      showAlert('Restore failed', errorMessage(e));
       return;
     }
     if (!picked) return;
     const backup = picked;
-    Alert.alert(
+    showAlert(
       'Replace all data?',
       `This backup from ${formatWhen(backup.exportedAt)} has ${backup.transactions.length} transactions. Everything on this device will be replaced.`,
       [
@@ -205,7 +206,7 @@ export default function SettingsScreen() {
             run(async () => {
               await restoreBackup(db, backup);
               notifyDataChanged();
-              Alert.alert('Restored', 'Your data has been restored.');
+              showAlert('Restored', 'Your data has been restored.');
             }, 'Restore failed'),
         },
       ]
@@ -299,7 +300,7 @@ export default function SettingsScreen() {
               label="Keep reminders accurate"
               value="Autostart"
               onPress={() =>
-                Alert.alert(
+                showAlert(
                   'Allow Autostart for Vault',
                   'Your phone stops apps from running in the background, so Vault can’t refresh your numbers for notifications.\n\nOn the next screen, open Autostart (or Battery saver → No restrictions) and turn it on for Vault.',
                   [

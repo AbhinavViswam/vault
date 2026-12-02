@@ -2,7 +2,7 @@ import { Host, Picker, TextInput } from '@expo/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { getBill, removeBill, saveBill, type BillWithCategory } from '@/db/bills-repo';
 import { listCategories } from '@/db/repo';
@@ -11,6 +11,7 @@ import type { Category } from '@/db/types';
 import { ordinal } from '@/lib/dates';
 import { minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
+import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
@@ -62,7 +63,7 @@ function BillForm({ bill, categories }: { bill: BillWithCategory | null; categor
 
   function remove() {
     if (!bill) return;
-    Alert.alert(`Stop tracking ${bill.name}?`, 'Past payments stay in your history.', [
+    showAlert(`Stop tracking ${bill.name}?`, 'Past payments stay in your history.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

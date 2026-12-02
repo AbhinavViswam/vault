@@ -3,7 +3,7 @@ import { DateTimePicker } from '@expo/ui/community/datetime-picker';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { archiveGoal, getGoal, saveGoal, type GoalWithSaved } from '@/db/goals-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
@@ -11,6 +11,7 @@ import { fromISODate, toISODate } from '@/lib/dates';
 import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { useCurrency } from '@/hooks/use-currency';
+import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 
 const EMOJIS = ['🎯', '🏖️', '✈️', '🏍️', '🚗', '📱', '💻', '🏠', '💍', '🎓', '🛡️', '🎁'];
@@ -59,7 +60,7 @@ function GoalForm({ goal }: { goal: GoalWithSaved | null }) {
 
   function archive() {
     if (!goal) return;
-    Alert.alert(`Remove “${goal.name}”?`, `The ${formatMoney(goal.saved, currency)} you saved stays in your savings history.`, [
+    showAlert(`Remove “${goal.name}”?`, `The ${formatMoney(goal.saved, currency)} you saved stays in your savings history.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

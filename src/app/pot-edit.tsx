@@ -2,8 +2,9 @@ import { Host, TextInput } from '@expo/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
+import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 import { Card } from '@/components/card';
 import { Chip } from '@/components/chip';
@@ -47,7 +48,7 @@ function PotForm({ pot }: { pot: PotView | null }) {
   }
 
   function confirmDelete() {
-    Alert.alert(
+    showAlert(
       `Delete ${pot!.name}?`,
       'Savings you put in it stay in your history (just not in a pot). Withdrawals, transfers and corrections for this pot are removed.',
       [

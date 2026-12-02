@@ -48,3 +48,20 @@ it('a deposit made after a same-day correction still counts', () => {
   ];
   expect(potSummary(noInterest, flows, '2026-12-02').balance).toBe(13 * K);
 });
+
+it('same-day correction after an earlier deposit replaces it, and subsequent withdrawals apply', () => {
+  const flows: PotFlow[] = [
+    { kind: 'deposit', date: '2026-12-02', amount: 5 * K, seq: '2026-12-02T08:00:00Z' },
+    { kind: 'set', date: '2026-12-02', amount: 12 * K, seq: '2026-12-02T10:00:00Z' },
+    { kind: 'withdraw', date: '2026-12-02', amount: 2 * K, seq: '2026-12-02T15:00:00Z' },
+  ];
+  expect(potSummary(noInterest, flows, '2026-12-02').balance).toBe(10 * K);
+});
+
+it('without timestamps, a same-day correction goes last', () => {
+  const flows: PotFlow[] = [
+    { kind: 'set', date: '2026-12-02', amount: 12 * K },
+    { kind: 'deposit', date: '2026-12-02', amount: 1 * K },
+  ];
+  expect(potSummary(noInterest, flows, '2026-12-02').balance).toBe(12 * K);
+});

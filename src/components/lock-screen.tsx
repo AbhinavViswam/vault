@@ -1,7 +1,7 @@
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import {
@@ -17,6 +17,7 @@ import {
 import { canBackUpBeforeErase, eraseThisPhone } from '@/security/erase';
 import { usePalette } from '@/lib/palette';
 
+import { showAlert } from './alert';
 import { AppButton } from './button';
 import { Icon } from './icon';
 import { PinPad, PinSetup } from './pin-pad';
@@ -140,7 +141,7 @@ function Forgot({ onBack, onVerified, onErasing }: { onBack: () => void; onVerif
   }
 
   function confirmErase() {
-    Alert.alert(
+    showAlert(
       'Erase Vault on this phone?',
       backUp
         ? 'Vault will back up to Google Drive first, then delete everything on this phone and sign out of Google. To get your data back, set Vault up again and connect the same Google account.'
@@ -157,7 +158,7 @@ function Forgot({ onBack, onVerified, onErasing }: { onBack: () => void; onVerif
               router.replace('/onboarding');
             } catch (e) {
               onBack();
-              Alert.alert('Couldn’t erase', e instanceof Error ? e.message : String(e));
+              showAlert('Couldn’t erase', e instanceof Error ? e.message : String(e));
             }
           },
         },

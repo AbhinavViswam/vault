@@ -82,6 +82,71 @@ describe('planNotifications', () => {
     );
     expect(list.find((n) => n.id.startsWith('hot-Food'))?.body).toContain('100% more');
   });
+
+  describe('weekly Google Drive backup reminder', () => {
+    it('plans a once-a-week reminder on the upcoming Sunday when Drive is not connected', () => {
+      // Wed 2 Dec 2026 -> upcoming Sunday is 2026-12-06 at 11:00
+      const list = planNotifications(input({ sync: { connected: false, lastSyncAt: null } }));
+      const weekly = list.filter((n) => n.id.startsWith('backup-weekly-'));
+      expect(weekly).toHaveLength(1);
+      expect(weekly[0]).toMatchObject({
+        id: 'backup-weekly-2026-12-06',
+        group: 'money',
+        url: '/settings',
+      });
+      expect(weekly[0].at.getHours()).toBe(11);
+    });
+
+    it('rolls over to next Sunday once Sunday 11 am has passed', () => {
+      const list = planNotifications(
+        input({ now: new Date(2026, 11, 6, 12, 0), today: '2026-12-06', sync: { connected: false, lastSyncAt: null } })
+      );
+      expect(ids(list)).toContain('backup-weekly-2026-12-13');
+      expect(ids(list)).not.toContain('backup-weekly-2026-12-06');
+    });
+
+    it('skips the weekly reminder when Drive auto-sync backed up recently (< 7 days by Sunday)', () => {
+      // Synced Wed 2 Dec -> only 4 days old on Sun 6 Dec
+      const list = planNotifications(
+        input({ sync: { connected: true, lastSyncAt: new Date(2026, 11, 2, 6, 0).toISOString(), autoSync: true } })
+      );
+      expect(ids(list).some((id) => id.startsWith('backup-weekly-'))).toBe(false);
+    });
+
+    it('reminds on Sunday when autoSync is off or sync is 7+ days old by Sunday', () => {
+      const autoOff = planNotifications(
+        input({ sync: { connected: true, lastSyncAt: new Date(2026, 11, 2, 6, 0).toISOString(), autoSync: false } })
+      );
+      expect(ids(autoOff)).toContain('backup-weekly-2026-12-06');
+
+      // Synced 2026-11-28 -> 8 days old by Sun 6 Dec, even though < 3 days old on Wed 2 Dec? Wait: Nov 28 is 4 days old on Dec 2,
+      // so test on Sunday morning when staleBackupToday would also fire vs 8 days old on next Sunday:
+      // Wed Dec 2 with lastSyncAt = Mon Nov 30 is 2 days old on Wed (no staleBackupToday), 6 days on Sun Dec 6;
+      // With autoSync off it triggers weekly. With lastSyncAt = Sun Nov 29 10am: 3 days on Wed? Use Sun Nov 29 12pm -> 2.8 days on Wed Dec 2 7am, 7 days on Sun Dec 6 11am? Still < 7.
+      // On Mon Nov 30 + autoSync: true, let's check Nov 29 10am on Mon Nov 30:
+      const staleBySunday = planNotifications(
+        input({
+          now: new Date(2026, 11, 2, 7, 0),
+          today: '2026-12-02',
+          sync: { connected: true, lastSyncAt: new Date(2026, 10, 29, 11, 0).toISOString(), autoSync: true },
+        })
+      );
+      // 2.83 days on Dec 2 7am (so no backup-2026-12-02 today), 7 days by Sun Dec 6 11am!
+      expect(ids(staleBySunday)).toContain('backup-weekly-2026-12-06');
+    });
+
+    it('does not duplicate backup reminders on the same Sunday when stale alert already fires', () => {
+      const sundayStale = planNotifications(
+        input({
+          now: new Date(2026, 11, 6, 7, 0),
+          today: '2026-12-06',
+          sync: { connected: true, lastSyncAt: new Date(2026, 11, 1, 7, 0).toISOString(), autoSync: false },
+        })
+      );
+      expect(ids(sundayStale)).toContain('backup-2026-12-06');
+      expect(ids(sundayStale)).not.toContain('backup-weekly-2026-12-06');
+    });
+  });
 });
 
 describe('limitPerDay', () => {

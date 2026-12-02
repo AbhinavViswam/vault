@@ -33,7 +33,7 @@ default), move savings aside first, then live on a **daily budget**.
 | Auth/Sync | `@react-native-google-signin/google-signin` + Drive REST (`drive.appdata` scope) |
 | Notifications | `expo-notifications` (local only) + `expo-background-task`/`expo-task-manager` |
 | Security | `expo-local-authentication`, `expo-secure-store`, `expo-crypto` |
-| Tests | Jest (`jest-expo`), pure logic in `src/domain/*.test.ts` — `npm test` |
+| Tests | Jest (`jest-expo`), pure logic in `src/domain/*.test.ts` + SQLite tests in `src/db/*.test.ts` — `npm test` |
 
 Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — required by NativeWind v5. Keep it.
 
@@ -51,17 +51,17 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 | **Total money** | In hand + Savings + Investments; "Money in hand" screen sets the opening balance from a real bank balance | `domain/net-worth.ts`, `db/net-worth-repo.ts`, `app/balance.tsx` |
 | **Savings pots** | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to In hand, not income) / Move between pots / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
 | **Goals** | Target, optional date, "₹X/month to make it", add savings to goal | `app/goal*.tsx`, `db/goals-repo.ts` |
-| **Investments** | FD/RD/PPF/savings a/c/MF/SIP/gold/other; compound interest (daily…yearly/simple), maturity value, top-ups, manual market value, renew/close; "Where did the money come from?" (already invested / this month's money / a pot) | `domain/investments.ts`, `db/investments-repo.ts`, `app/investment*.tsx` |
+| **Investments** | FD/RD/PPF/savings a/c/MF/SIP/gold/other; compound interest (daily…yearly/simple), maturity value, top-ups, manual market value, renew/close, delete with optional undo; "Where did the money come from?" (already invested / this month's money / a pot) | `domain/investments.ts`, `db/investments-repo.ts`, `app/investment*.tsx` |
 | **Bills** | Monthly bills, due-day checklist, mark paid → expense; reserved out of daily budget | `app/bill*.tsx`, `db/bills-repo.ts` |
-| **Streak & check-in** | Day counts if anything logged or checked in; calendar | `domain/streak.ts`, `app/streak.tsx` |
+| **Streak & check-in** | Day counts if anything logged or checked in ("no spend today" is valid); calendar | `domain/streak.ts`, `app/streak.tsx` |
 | **Weekly review** | Week income/spent/net, days on budget | `app/week.tsx` |
 | **Coach** | Offline insight engine — chips + typed questions answered from SQL (no LLM) | `domain/insights.ts`, `coach/snapshot.ts`, `app/(tabs)/coach.tsx` |
 | **Celebrations** | Confetti card once per milestone (goal reached, FD matured, 7/30/100/365-day streak) | `domain/milestones.ts`, `components/celebration.tsx` |
-| **Smart notifications** | 4 groups — Daily habits, Spending alerts, Good news, Payday & money; **max 3/day** (bills/maturity due today always), fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
+| **Smart notifications** | 4 groups — Daily habits, Spending alerts, Good news, Payday & money (incl. weekly Sunday Google Drive backup reminder); **max 3/day** (bills/maturities due today always), fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
 | **App lock** | 4-digit PIN (hashed in SecureStore), fingerprint, lock delay; Forgot PIN → phone screen lock → new PIN, or erase (backs up to Drive first) | `security/*`, `components/lock-screen.tsx`, `components/pin-pad.tsx`, `app/app-lock.tsx` |
 | **Google Drive sync** | Connect, auto-upload ~15 s after edits & on background, conflict protection, restore | `sync/*`, settings |
 | **Backup file** | Export/restore `.json` | `backup/backup.ts` |
-| **Look & feel** | Clean minimal, violet accent, light + dark (auto), white cards, Material icons, splash with wordmark | see §7 |
+| **Look & feel** | Clean minimal, violet accent, light + dark (auto), white cards, custom themed alert dialogs, Material icons, splash with wordmark | see §7 |
 
 ## 4. Money model — RULES THAT MUST STAY TRUE
 
@@ -88,13 +88,13 @@ Invariants (each has a test — keep them green):
 5. Investment funding: *already invested* → nothing else changes; *this month's money* → a
    `saving` transaction locked in the investment; *from a pot* → a pot `withdraw` **plus** a locked
    `saving` (linked via `investments.funding_move_id` / `investment_topups.funding_move_id`, kept in
-   sync on edit, removed with the top-up).
+   sync on edit, removed with the top-up or when deleting with "Undo everything").
 6. Renewing an FD rolls its whole value into the new one (`renewed = 1`, no interest income).
    RD/SIP renewals pay out and start fresh.
 7. Closing an investment records the gain as `Interest` income; its principal returns to In hand
    (or Savings if it was paid from savings).
 8. **Setup balance:** the bank balance typed in onboarding already contains this cycle's salary.
-   When that cycle's salary plan is saved, `reapplySetupBalance()` makes In hand = typed − moved aside.
+   When that cycle's salary plan is saved, `reapplySetupBalance()` subtracts `income` from `opening_balance`.
 9. Pot balance: latest `set` anchors; later flows add; same-day order = entry order (`created_at`);
    optional interest compounds per flow from its date (`domain/pots.ts`).
 10. Daily budget counts all expenses (even if paid with withdrawn pot money). Goals track what was
@@ -130,12 +130,13 @@ App-lock config lives in SecureStore key `vault.applock` (not in the DB).
 ```
 index.ts                 entry: defines the background task, then expo-router/entry
 src/app/                 screens (Expo Router). (tabs)/ = Today·Plan·Savings·Coach·Activity
-src/domain/              PURE logic + tests (budget, net-worth, pots, investments, notify-plan,
+src/domain/              PURE logic + tests (alert, budget, net-worth, pots, investments, notify-plan,
                          insights, milestones, streak, pin, charts, quick-parse, planning)
 src/db/                  repos per feature, schema/migrations, store.ts (change bus + useQuery)
-src/components/          UI kit: card, button (AppButton), list (ListSection/NavRow/ToggleRow/
-                         ChoiceSheet), chip, icon, charts, fab, celebration, lock-screen, pin-pad,
-                         pot-picker, funding-picker, brand-splash, security-section…
+src/components/          UI kit: alert (AlertHost/showAlert), card, button (AppButton), list
+                         (ListSection/NavRow/ToggleRow/ChoiceSheet), chip, icon, charts, fab,
+                         celebration, lock-screen, pin-pad, pot-picker, funding-picker,
+                         brand-splash, security-section…
 src/notifications/       reminders.ts (planner → scheduler, instant alerts), background.ts
 src/security/            app-lock.ts, erase.ts
 src/sync/                Google sign-in, Drive file API, sync manager
@@ -159,6 +160,7 @@ Data flow: write via a repo → call `notifyDataChanged()` → every `useQuery(k
 - Icons: Material Symbols for UI/categories; **emoji only for user-chosen things** (goals, pots, investments).
 - Numbers: compact (₹1.2L, ₹25.8K) on cards/charts, full on detail screens.
 - Add flow: floating **+** → quick-log sheet. Charts: daily bars, N/W/S donut, savings line, category bars.
+- Alerts: custom centered rounded card (`AlertHost` / `showAlert`) with tone-matched icon badge & buttons (never raw Android `Alert.alert`).
 - App icon: white **V-shaped shield with a keyhole** on violet gradient. Regenerate all icon/splash
   PNGs with `scripts/icon/` (see its README); then rebuild the native app.
 
@@ -207,13 +209,13 @@ Client IDs are public identifiers; **never** commit/print the client secret. Det
 ## 10. Status & next steps
 
 Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync.
-Built in code, **needs on-phone verification**: smart notifications, savings pots, 6-step
-onboarding, funding picker, bug fixes from 2026-12-02 (tests cover the maths).
+Built in code, **needs on-phone verification**: smart notifications (incl. weekly Drive backup reminder),
+savings pots, 6-step onboarding, funding picker, delete-investment undo option, custom themed alert dialogs
+(`AlertHost`/`showAlert`), bug fixes from 2026-12-02 (tests cover the maths, alert model & SQLite repos).
 
 Ideas not started (ask the owner before building):
 - Coach v2: optional on-device LLM (llama.rn) for free-form chat — numbers still from SQL.
 - CSV export; own release keystore + Play Store listing.
-- Delete-investment fully undoing its funding (like top-ups do now).
 - Payday "move aside" choosing a pot directly; pot withdrawals reducing goal progress (owner decision).
 - Multi-device merge (UUIDs + per-row merge) — only if two phones are used together.
 

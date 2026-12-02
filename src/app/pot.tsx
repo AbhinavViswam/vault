@@ -1,7 +1,8 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
+import { showAlert } from '@/components/alert';
 import { Card } from '@/components/card';
 import { Icon, type IconName } from '@/components/icon';
 import { getPot, potHistory, removePotMove, type PotEntry } from '@/db/pots-repo';
@@ -29,7 +30,7 @@ export default function PotScreen() {
       router.push({ pathname: '/transaction', params: { id: String(e.id) } });
       return;
     }
-    Alert.alert('Remove this entry?', 'The pot’s balance will be worked out again without it.', [
+    showAlert('Remove this entry?', 'The pot’s balance will be worked out again without it.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

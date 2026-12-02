@@ -4,7 +4,7 @@ import { SegmentedControl } from '@expo/ui/community/segmented-control';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
   createTransaction,
@@ -25,6 +25,7 @@ import {
 import { fromISODate, toISODate } from '@/lib/dates';
 import { minorToInput, parseMoney } from '@/lib/money';
 import { TYPE_CLASSES, TYPE_COLOR, usePalette } from '@/lib/palette';
+import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 import { PotPicker } from '@/components/pot-picker';
 
@@ -112,7 +113,7 @@ function TransactionForm({
 
   function confirmDelete() {
     if (!existing) return;
-    Alert.alert('Delete transaction?', 'This cannot be undone.', [
+    showAlert('Delete transaction?', 'This cannot be undone.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',

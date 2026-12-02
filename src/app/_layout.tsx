@@ -6,9 +6,10 @@ import * as SystemUI from 'expo-system-ui';
 import { useEffect } from 'react';
 import { useColorScheme } from 'react-native';
 
+import { AlertHost } from '@/components/alert';
+import { BrandSplash } from '@/components/brand-splash';
 import { CelebrationHost } from '@/components/celebration';
 import { AppLockGate } from '@/components/lock-screen';
-import { BrandSplash } from '@/components/brand-splash';
 import { migrateDbIfNeeded } from '@/db/schema';
 import { usePalette } from '@/lib/palette';
 import { SyncManager } from '@/sync/sync-manager';
@@ -74,6 +75,7 @@ export default function RootLayout() {
         </Stack>
         <CelebrationHost />
         <AppLockGate />
+        <AlertHost />
         <BrandSplash />
       </SQLiteProvider>
     </ThemeProvider>

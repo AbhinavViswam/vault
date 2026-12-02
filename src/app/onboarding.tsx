@@ -2,9 +2,10 @@ import { Host, Picker, TextInput } from '@expo/ui';
 import { type Href, router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 import { Card } from '@/components/card';
 import { Icon, type IconName } from '@/components/icon';
@@ -129,7 +130,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
       const res = await connectGoogleDrive(db);
       if (res.status === 'cancelled') return;
       if (res.status === 'uploaded') {
-        Alert.alert('No backup yet', 'Your Google Drive has no Vault data yet — let’s set things up. Your data will back up there from now on.');
+        showAlert('No backup yet', 'Your Google Drive has no Vault data yet — let’s set things up. Your data will back up there from now on.');
         onStart();
         return;
       }
@@ -137,7 +138,7 @@ function Welcome({ onStart }: { onStart: () => void }) {
       // The restored settings include "onboarded".
       router.replace(HOME);
     } catch (e) {
-      Alert.alert('Couldn’t restore', e instanceof Error ? e.message : String(e));
+      showAlert('Couldn’t restore', e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
@@ -397,7 +398,7 @@ function Protect({ onNext }: { onNext: () => void }) {
 
   async function enableReminders() {
     const ok = await setCheckinReminder(db, true);
-    if (!ok) Alert.alert('Notifications are off', 'You can allow them later in Android settings → Apps → Vault.');
+    if (!ok) showAlert('Notifications are off', 'You can allow them later in Android settings → Apps → Vault.');
     notifyDataChanged();
   }
 

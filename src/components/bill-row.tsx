@@ -1,5 +1,5 @@
 import { useSQLiteContext } from 'expo-sqlite';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 
 import { markBillPaid, unmarkBillPaid, type BillOccurrence } from '@/db/bills-repo';
 import { notifyDataChanged } from '@/db/store';
@@ -7,6 +7,7 @@ import { billStatus, dueLabel } from '@/domain/planning';
 import { fromISODate, toISODate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 
+import { showAlert } from './alert';
 import { Icon } from './icon';
 
 const STATUS: Record<string, { text: string; pill: string }> = {
@@ -25,7 +26,7 @@ export function BillRow({ occ, currency }: { occ: BillOccurrence; currency: stri
 
   async function toggle() {
     if (occ.paid) {
-      Alert.alert('Mark as unpaid?', `This also deletes the ${occ.bill.name} expense it recorded.`, [
+      showAlert('Mark as unpaid?', `This also deletes the ${occ.bill.name} expense it recorded.`, [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Mark unpaid',

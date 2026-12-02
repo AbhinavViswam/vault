@@ -88,8 +88,9 @@ describe('canIBuy', () => {
 });
 
 describe('mySavings', () => {
-  it('lists goals and plan', () => {
+  it('lists saved & invested total, goals and plan', () => {
     const a = mySavings(snap(), fmt);
+    expect(a.lines[0]).toBe('You have ₹18600 saved & invested in total.');
     expect(a.lines.join(' ')).toContain('62%');
     expect(a.lines.join(' ')).toContain('hit your');
   });

@@ -1,6 +1,5 @@
 import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { Alert } from 'react-native';
 
 import { LOCK_TIMEOUTS } from '@/domain/pin';
 import {
@@ -12,6 +11,7 @@ import {
   type BiometricSupport,
 } from '@/security/app-lock';
 
+import { showAlert } from './alert';
 import { ChoiceSheet, ListSection, NavRow, ToggleRow } from './list';
 
 /** Settings → Security: PIN lock, fingerprint, auto-lock delay. */
@@ -26,7 +26,7 @@ export function SecuritySection() {
 
   function onToggleLock(on: boolean) {
     if (on) return router.push('/app-lock');
-    Alert.alert('Turn off app lock?', 'Anyone who opens this phone will be able to see your money in Vault.', [
+    showAlert('Turn off app lock?', 'Anyone who opens this phone will be able to see your money in Vault.', [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Turn off', style: 'destructive', onPress: () => turnOffLock() },
     ]);
@@ -34,7 +34,7 @@ export function SecuritySection() {
 
   async function onToggleBiometric(on: boolean) {
     if (on && support === 'not-enrolled') {
-      Alert.alert('No fingerprint set up', 'Add a fingerprint in your phone’s Settings → Security first.');
+      showAlert('No fingerprint set up', 'Add a fingerprint in your phone’s Settings → Security first.');
       return;
     }
     await setBiometricUnlock(on);

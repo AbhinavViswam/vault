@@ -1,6 +1,6 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
   closeInvestment,
@@ -14,6 +14,7 @@ import { COMPOUNDING_LABEL, flowsUntil, formatRate, KIND_INFO } from '@/domain/i
 import { useCurrency } from '@/hooks/use-currency';
 import { fromISODate, toISODate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { showAlert, type AlertButton } from '@/components/alert';
 import { AppButton } from '@/components/button';
 
 const longDate = (iso: string) => fromISODate(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -46,7 +47,7 @@ export default function InvestmentScreen() {
       s.gain > 0
         ? `It’s worth ${fmt(s.value)}. The ${fmt(s.gain)} you earned will be added to your income as Interest.`
         : `It’s worth ${fmt(s.value)}.`;
-    const buttons: Parameters<typeof Alert.alert>[2] = [{ text: 'Cancel', style: 'cancel' }];
+    const buttons: AlertButton[] = [{ text: 'Cancel', style: 'cancel' }];
     if (s.matured && info.maturity === 'required') {
       buttons.push({
         text: 'Renew',
@@ -65,30 +66,46 @@ export default function InvestmentScreen() {
         notifyDataChanged();
       },
     });
-    Alert.alert(s.matured ? `${inv!.name} has matured` : `Withdraw ${inv!.name} early?`, message, buttons);
+    showAlert(s.matured ? `${inv!.name} has matured` : `Withdraw ${inv!.name} early?`, message, buttons, {
+      icon: 'savings',
+      tone: s.matured ? 'brand' : 'warn',
+    });
   }
 
   function confirmDelete() {
-    Alert.alert(
+    const hasLinked =
+      inv!.saving_tx_id !== null ||
+      inv!.funding_move_id !== null ||
+      inv!.payout_tx_id !== null ||
+      inv!.topUps.some((t) => t.transaction_id !== null || t.funding_move_id !== null);
+
+    const runDelete = async (undoFunding: boolean) => {
+      await removeInvestment(db, inv!.id, { undoFunding });
+      notifyDataChanged();
+      router.back();
+    };
+
+    if (!hasLinked) {
+      showAlert(`Delete “${inv!.name}”?`, 'This cannot be undone.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Delete', style: 'destructive', onPress: () => runDelete(false) },
+      ]);
+      return;
+    }
+
+    showAlert(
       `Delete “${inv!.name}”?`,
-      'Any savings or interest entries it created stay in your history.',
+      'Also remove the savings, pot withdrawal, or interest entries it created?',
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            await removeInvestment(db, inv!.id);
-            notifyDataChanged();
-            router.back();
-          },
-        },
+        { text: 'Keep history', onPress: () => runDelete(false) },
+        { text: 'Undo everything', style: 'destructive', onPress: () => runDelete(true) },
       ]
     );
   }
 
   function confirmRemoveTopUp(topUpId: number, amount: number) {
-    Alert.alert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or pot withdrawal it made — as if it never happened.', [
+    showAlert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or pot withdrawal it made — as if it never happened.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

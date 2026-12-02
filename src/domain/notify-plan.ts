@@ -58,7 +58,7 @@ export type PlanInput = {
   /** This cycle's savings (for the payday-eve summary). */
   cycleSaved: number;
   cycleIncome: number | null;
-  sync: { connected: boolean; lastSyncAt: string | null };
+  sync: { connected: boolean; lastSyncAt: string | null; autoSync?: boolean };
   /** Notifications already sent today (instant alerts). */
   sentToday: number;
   fmt: (minor: number) => string;
@@ -260,9 +260,11 @@ export function planNotifications(input: PlanInput): Planned[] {
       });
     }
 
+    let staleBackupToday = false;
     if (input.sync.connected && input.sync.lastSyncAt) {
       const days = (input.now.getTime() - new Date(input.sync.lastSyncAt).getTime()) / 86_400_000;
       if (days >= 3) {
+        staleBackupToday = true;
         out.push({
           id: `backup-${today}`,
           group: 'money',
@@ -273,6 +275,34 @@ export function planNotifications(input: PlanInput): Planned[] {
           url: '/settings',
         });
       }
+    }
+
+    // Weekly Google Drive backup reminder (next upcoming Sunday at 11 am, so it still fires if the app isn't opened that day).
+    for (let offset = 0; offset <= 7; offset++) {
+      const sunday = addDays(today, offset);
+      if (parse(sunday).getDay() !== 0) continue;
+      const fireAt = at(sunday, 11);
+      if (fireAt.getTime() <= input.now.getTime() + 60_000) continue;
+      const skipDuplicateToday = sunday === today && staleBackupToday;
+      const daysSinceSync = input.sync.lastSyncAt
+        ? (fireAt.getTime() - new Date(input.sync.lastSyncAt).getTime()) / 86_400_000
+        : Infinity;
+      const needsWeeklyNudge =
+        !input.sync.connected || input.sync.autoSync === false || daysSinceSync >= 7;
+      if (!skipDuplicateToday && needsWeeklyNudge) {
+        out.push({
+          id: `backup-weekly-${sunday}`,
+          group: 'money',
+          priority: 3,
+          at: fireAt,
+          title: input.sync.connected ? 'Weekly Google Drive backup ☁️' : 'Back up Vault to Google Drive ☁️',
+          body: input.sync.connected
+            ? 'Time for your weekly backup check. Open Settings and tap Sync now so nothing gets lost.'
+            : 'Keep your budget, pots & FDs safe if you lose or switch your phone. Connect Google Drive in Settings.',
+          url: '/settings',
+        });
+      }
+      break;
     }
 
     // Win-back: replanned every time the app opens, so it only fires after 3 quiet days.

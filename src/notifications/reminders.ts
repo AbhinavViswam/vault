@@ -186,16 +186,18 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
 
   // Monday of this week.
   const weekStart = addDays(today, -((now.getDay() + 6) % 7));
-  const [customDaily, spentYesterday, bills, investments, checkins, logged, lastSyncAt, sentToday] = await Promise.all([
-    getCustomDailyBudget(db),
-    getSpendOn(db, yesterday),
-    listBillOccurrences(db, today, addDays(today, 42)),
-    listInvestments(db),
-    listCheckins(db, weekStart, today),
-    listLoggedDates(db),
-    getSetting(db, 'sync.lastSyncAt'),
-    getSentToday(db, today),
-  ]);
+  const [customDaily, spentYesterday, bills, investments, checkins, logged, lastSyncAt, autoSync, sentToday] =
+    await Promise.all([
+      getCustomDailyBudget(db),
+      getSpendOn(db, yesterday),
+      listBillOccurrences(db, today, addDays(today, 42)),
+      listInvestments(db),
+      listCheckins(db, weekStart, today),
+      listLoggedDates(db),
+      getSetting(db, 'sync.lastSyncAt'),
+      getSetting(db, 'sync.autoSync'),
+      getSentToday(db, today),
+    ]);
 
   // Yesterday's budget = what today's budget was before yesterday's spending was taken out.
   let yesterdayInfo: PlanInput['yesterday'] = null;
@@ -238,7 +240,7 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
     },
     cycleSaved: snap.spent.savings,
     cycleIncome: snap.planIncome,
-    sync: { connected: lastSyncAt !== null, lastSyncAt },
+    sync: { connected: lastSyncAt !== null, lastSyncAt, autoSync: autoSync !== '0' },
     sentToday,
     fmt: (m) => formatMoney(m, currency),
   };

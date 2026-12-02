@@ -1,0 +1,402 @@
+import { describe, expect, it, jest } from '@jest/globals';
+import type { SQLiteDatabase } from 'expo-sqlite';
+
+import { loadSnapshot } from '@/coach/snapshot';
+import { addTopUp, getInvestment, removeInvestment, removeTopUp, saveInvestment } from '@/db/investments-repo';
+import { getNetWorth, reapplySetupBalance, setSetupBalance } from '@/db/net-worth-repo';
+import { savePaydayPlan } from '@/db/plan-repo';
+import { addPotMove, getPot, potHistory, savePot, unassignedSavings } from '@/db/pots-repo';
+import { createTransaction, listCategories } from '@/db/repo';
+import { migrateDbIfNeeded } from '@/db/schema';
+import { cycleFor, shiftCycle } from '@/domain/budget';
+import { mySavings } from '@/domain/insights';
+import { toISODate } from '@/lib/dates';
+
+jest.mock('expo-sqlite', () => ({
+  useSQLiteContext: jest.fn(),
+}));
+
+type SqliteModule = {
+  DatabaseSync: new (path: string) => {
+    exec: (sql: string) => void;
+    prepare: (sql: string) => {
+      run: (...params: unknown[]) => { lastInsertRowid: number | bigint; changes: number | bigint };
+      get: (...params: unknown[]) => unknown;
+      all: (...params: unknown[]) => unknown[];
+    };
+    close: () => void;
+  };
+};
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { DatabaseSync } = require('node:sqlite') as SqliteModule;
+
+function flattenParams(params: unknown[]) {
+  return params.length === 1 && Array.isArray(params[0]) ? params[0] : params;
+}
+
+/** Minimal `expo-sqlite` adapter backed by Node's built-in in-memory SQLite. */
+async function createTestDb() {
+  const raw = new DatabaseSync(':memory:');
+  let txDepth = 0;
+
+  const db = {
+    async execAsync(sql: string) {
+      raw.exec(sql);
+    },
+    async runAsync(sql: string, ...params: unknown[]) {
+      const res = raw.prepare(sql).run(...flattenParams(params));
+      return {
+        lastInsertRowId: Number(res.lastInsertRowid),
+        changes: Number(res.changes),
+      };
+    },
+    async getFirstAsync<T>(sql: string, ...params: unknown[]): Promise<T | null> {
+      return (raw.prepare(sql).get(...flattenParams(params)) as T | undefined) ?? null;
+    },
+    async getAllAsync<T>(sql: string, ...params: unknown[]): Promise<T[]> {
+      return raw.prepare(sql).all(...flattenParams(params)) as T[];
+    },
+    async withTransactionAsync(task: () => Promise<void>) {
+      const top = txDepth === 0;
+      txDepth += 1;
+      if (top) raw.exec('BEGIN');
+      try {
+        await task();
+        if (top) raw.exec('COMMIT');
+      } catch (e) {
+        if (top) raw.exec('ROLLBACK');
+        throw e;
+      } finally {
+        txDepth -= 1;
+      }
+    },
+    async withExclusiveTransactionAsync(task: (tx: SQLiteDatabase) => Promise<void>) {
+      const top = txDepth === 0;
+      txDepth += 1;
+      if (top) raw.exec('BEGIN IMMEDIATE');
+      try {
+        await task(db);
+        if (top) raw.exec('COMMIT');
+      } catch (e) {
+        if (top) raw.exec('ROLLBACK');
+        throw e;
+      } finally {
+        txDepth -= 1;
+      }
+    },
+    close() {
+      raw.close();
+    },
+  } as unknown as SQLiteDatabase & { close: () => void };
+
+  await migrateDbIfNeeded(db);
+  return db;
+}
+
+const K = 100_000; // ₹1,000 in paise
+
+describe('bug fixes integration (SQLite)', () => {
+  it('1. same-day pot correction + deposit keeps the deposit and sorts history newest-first', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI Savings', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      const savingCats = await listCategories(db, 'saving');
+
+      // Earlier deposit today gets overridden by a later correction, while a deposit after the correction stays.
+      const firstDepositId = await createTransaction(db, {
+        type: 'saving',
+        category_id: savingCats[0].id,
+        amount: 5 * K,
+        note: 'Morning deposit',
+        date: today,
+        pot_id: potId,
+      });
+      await db.runAsync("UPDATE transactions SET created_at = '2026-01-01T08:00:00.000Z' WHERE id = ?", firstDepositId);
+
+      const moveId = await addPotMove(db, { kind: 'set', pot_id: potId, amount: 12 * K, date: today, note: 'Real balance' });
+      await db.runAsync("UPDATE pot_moves SET created_at = '2026-01-01T10:00:00.000Z' WHERE id = ?", moveId);
+
+      const laterDepositId = await createTransaction(db, {
+        type: 'saving',
+        category_id: savingCats[0].id,
+        amount: 2 * K,
+        note: 'Evening deposit',
+        date: today,
+        pot_id: potId,
+      });
+      await db.runAsync("UPDATE transactions SET created_at = '2026-01-01T18:00:00.000Z' WHERE id = ?", laterDepositId);
+
+      const pot = await getPot(db, potId);
+      expect(pot?.summary.balance).toBe(14 * K);
+
+      const history = await potHistory(db, potId);
+      expect(history.map((h) => [h.kind, h.amount])).toEqual([
+        ['deposit', 2 * K],
+        ['set', 12 * K],
+        ['deposit', 5 * K],
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('2. editing a pot-funded FD updates the linked pot withdrawal and saving transaction', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI Savings', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 20 * K, date: today });
+
+      const fdId = await saveInvestment(
+        db,
+        {
+          name: 'SBI FD',
+          kind: 'fd',
+          amount: 10 * K,
+          rate_bp: 700,
+          compounding: 'quarterly',
+          start_date: today,
+          maturity_date: '2027-12-02',
+        },
+        { funding: potId }
+      );
+
+      // Edit the FD amount from ₹10k to ₹13k.
+      await saveInvestment(
+        db,
+        {
+          name: 'SBI FD',
+          kind: 'fd',
+          amount: 13 * K,
+          rate_bp: 700,
+          compounding: 'quarterly',
+          start_date: today,
+          maturity_date: '2027-12-02',
+        },
+        { id: fdId }
+      );
+
+      const pot = await getPot(db, potId);
+      expect(pot?.summary.balance).toBe(7 * K);
+
+      const worth = await getNetWorth(db);
+      expect(worth.inHand).toBe(0);
+      expect(worth.savings).toBe(7 * K);
+      expect(worth.investments).toBe(13 * K);
+      expect(worth.total).toBe(20 * K);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('3a. skipping setup salary and planning later does not double-count salary and preserves intermediate expenses', async () => {
+    const db = await createTestDb();
+    try {
+      const now = new Date();
+      const today = toISODate(now);
+      const cycle = cycleFor(now, 1);
+
+      // User enters ₹40k bank balance (already includes ₹30k salary), then skips salary planning.
+      await setSetupBalance(db, 40 * K);
+
+      // User logs a ₹500 expense before planning salary later from the Today card.
+      const expenseCats = await listCategories(db, 'expense');
+      await createTransaction(db, {
+        type: 'expense',
+        category_id: expenseCats[0].id,
+        amount: 50_000,
+        note: 'Coffee',
+        date: today,
+      });
+
+      const incomeCats = await listCategories(db, 'income');
+      const savingCats = await listCategories(db, 'saving');
+      await savePaydayPlan(db, {
+        cycle,
+        income: 30 * K,
+        split: { needs: 50, wants: 30, savings: 20 },
+        salaryCategoryId: incomeCats[0].id,
+        savingsCategoryId: savingCats[0].id,
+        receivedOn: today,
+      });
+      await reapplySetupBalance(db, 30 * K, cycle, cycle.start);
+
+      const worth = await getNetWorth(db);
+      // ₹40k − ₹500 coffee − ₹6k moved aside = ₹33.5k in hand; ₹6k in savings; ₹39.5k total.
+      expect(worth.inHand).toBe(3_350_000);
+      expect(worth.savings).toBe(6 * K);
+      expect(worth.total).toBe(3_950_000);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('3b. planning next cycle first does not discard setup balance adjustment for the setup cycle', async () => {
+    const db = await createTestDb();
+    try {
+      const now = new Date();
+      const today = toISODate(now);
+      const current = cycleFor(now, 1);
+      const next = shiftCycle(current, 1, 1);
+      const incomeCats = await listCategories(db, 'income');
+      const savingCats = await listCategories(db, 'saving');
+
+      await setSetupBalance(db, 40 * K);
+
+      // Plan next month first.
+      await savePaydayPlan(db, {
+        cycle: next,
+        income: 30 * K,
+        split: { needs: 50, wants: 30, savings: 20 },
+        salaryCategoryId: incomeCats[0].id,
+        savingsCategoryId: savingCats[0].id,
+        receivedOn: next.start,
+      });
+      await reapplySetupBalance(db, 30 * K, next, current.start);
+
+      // Now plan the setup (current) cycle.
+      await savePaydayPlan(db, {
+        cycle: current,
+        income: 30 * K,
+        split: { needs: 50, wants: 30, savings: 20 },
+        salaryCategoryId: incomeCats[0].id,
+        savingsCategoryId: savingCats[0].id,
+        receivedOn: today,
+      });
+      await reapplySetupBalance(db, 30 * K, current, current.start);
+
+      const worth = await getNetWorth(db);
+      // Setup ₹40k + next month ₹30k − ₹12k total moved to savings = ₹58k in hand, ₹12k savings, ₹70k total.
+      expect(worth.inHand).toBe(58 * K);
+      expect(worth.savings).toBe(12 * K);
+      expect(worth.total).toBe(70 * K);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('4. removing a top-up undoes its investment entry, saving transaction, and pot withdrawal', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'Emergency', emoji: '🛟', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 20 * K, date: today });
+
+      const mfId = await saveInvestment(
+        db,
+        {
+          name: 'Nifty 50',
+          kind: 'mf',
+          amount: 10 * K,
+          rate_bp: 1200,
+          compounding: 'yearly',
+          start_date: today,
+          maturity_date: null,
+        },
+        { funding: null }
+      );
+
+      // Add a pot-funded top-up and a month-funded top-up.
+      await addTopUp(db, { id: mfId, kind: 'mf', name: 'Nifty 50' }, 5 * K, today, potId);
+      await addTopUp(db, { id: mfId, kind: 'mf', name: 'Nifty 50' }, 3 * K, today, 'month');
+
+      let inv = await getInvestment(db, mfId);
+      expect(inv?.topUps).toHaveLength(2);
+      expect((await getPot(db, potId))?.summary.balance).toBe(15 * K);
+
+      // Remove both top-ups.
+      for (const t of inv!.topUps) {
+        await removeTopUp(db, t.id);
+      }
+
+      inv = await getInvestment(db, mfId);
+      expect(inv?.topUps).toHaveLength(0);
+      expect(inv?.summary.invested).toBe(10 * K);
+      expect((await getPot(db, potId))?.summary.balance).toBe(20 * K);
+
+      const txCount = await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE type = 'saving'");
+      expect(txCount?.n).toBe(0);
+
+      const worth = await getNetWorth(db);
+      expect(worth.savings).toBe(20 * K);
+      expect(worth.investments).toBe(10 * K);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('5. coach "My savings" matches Savings + Invested on the Savings tab', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI Savings', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 25 * K, date: today });
+      // Withdraw ₹5k back to In hand.
+      await addPotMove(db, { kind: 'withdraw', pot_id: potId, amount: 5 * K, date: today });
+
+      // Put ₹10k from the pot into an FD (so pot has ₹10k left, FD has ₹10k).
+      await saveInvestment(
+        db,
+        {
+          name: 'SBI FD',
+          kind: 'fd',
+          amount: 10 * K,
+          rate_bp: 700,
+          compounding: 'quarterly',
+          start_date: today,
+          maturity_date: '2027-12-02',
+        },
+        { funding: potId }
+      );
+
+      const worth = await getNetWorth(db);
+      const snapshot = await loadSnapshot(db);
+      expect(snapshot.totalSavedAllTime).toBe(worth.savings + worth.investments);
+      expect(snapshot.totalSavedAllTime).toBe(20 * K);
+
+      const answer = mySavings(snapshot, (m) => `₹${m / 100}`);
+      expect(answer.lines[0]).toBe('You have ₹20000 saved & invested in total.');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('6. deleting an investment with undoFunding restores the pot and removes linked savings/top-up entries', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI Savings', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 50 * K, date: today });
+
+      const fdId = await saveInvestment(
+        db,
+        {
+          name: 'Accidental FD',
+          kind: 'fd',
+          amount: 20 * K,
+          rate_bp: 700,
+          compounding: 'quarterly',
+          start_date: today,
+          maturity_date: '2027-12-02',
+        },
+        { funding: potId }
+      );
+      await addTopUp(db, { id: fdId, kind: 'fd', name: 'Accidental FD' }, 5 * K, today, potId);
+
+      expect((await getPot(db, potId))?.summary.balance).toBe(25 * K);
+
+      await removeInvestment(db, fdId, { undoFunding: true });
+
+      expect(await getInvestment(db, fdId)).toBeNull();
+      expect((await getPot(db, potId))?.summary.balance).toBe(50 * K);
+      expect(await unassignedSavings(db)).toEqual({ total: 0, count: 0 });
+
+      const worth = await getNetWorth(db);
+      expect(worth).toMatchObject({ inHand: 0, savings: 50 * K, investments: 0, total: 50 * K });
+    } finally {
+      db.close();
+    }
+  });
+});
