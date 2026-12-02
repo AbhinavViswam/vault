@@ -1,0 +1,355 @@
+import Constants from 'expo-constants';
+import { router } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
+import { useState } from 'react';
+import { DateTimePicker } from '@expo/ui/community/datetime-picker';
+import { Alert, ScrollView, View } from 'react-native';
+
+import { ChoiceSheet, InfoRow, ListSection, NavRow, ToggleRow } from '@/components/list';
+import { SecuritySection } from '@/components/security-section';
+
+import { exportBackup, pickBackupFile, restoreBackup } from '@/backup/backup';
+import { getCustomDailyBudget } from '@/db/daily-repo';
+import { setPaydayDay } from '@/db/plan-repo';
+import { setSetting } from '@/db/repo';
+import { notifyDataChanged, useQuery } from '@/db/store';
+import { useCurrency } from '@/hooks/use-currency';
+import { usePaydayDay } from '@/hooks/use-cycle';
+import { ordinal } from '@/lib/dates';
+import { CURRENCIES, formatMoney } from '@/lib/money';
+import {
+  formatTime,
+  getReminderSettings,
+  parseTime,
+  setCheckinReminder,
+  setReminderFlag,
+} from '@/notifications/reminders';
+import {
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  pullFromDrive,
+  pushToDrive,
+  setAutoSync,
+  useSyncState,
+} from '@/sync/sync';
+
+const PAYDAY_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
+
+const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+function formatWhen(iso: string | null) {
+  if (!iso) return 'Never';
+  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export default function SettingsScreen() {
+  const db = useSQLiteContext();
+  const currency = useCurrency();
+  const sync = useSyncState();
+  const paydayDay = usePaydayDay();
+  const { data: reminder } = useQuery('reminder', getReminderSettings);
+  const { data: customDaily } = useQuery('dailyBudget', getCustomDailyBudget);
+  const [pickingTime, setPickingTime] = useState(false);
+  const [choosing, setChoosing] = useState<'currency' | 'payday' | null>(null);
+
+  async function onToggleFlag(key: 'bills' | 'weekly', enabled: boolean) {
+    const ok = await setReminderFlag(db, key, enabled);
+    if (!ok) {
+      Alert.alert('Notifications are off', 'Allow notifications for Vault in Android settings.');
+    }
+    notifyDataChanged();
+  }
+
+  async function onToggleReminder(enabled: boolean, time?: string) {
+    const ok = await setCheckinReminder(db, enabled, time);
+    if (!ok) {
+      Alert.alert(
+        'Notifications are off',
+        'Allow notifications for Vault in Android settings to get the nightly check-in.'
+      );
+    }
+    notifyDataChanged();
+  }
+  const [busy, setBusy] = useState(false);
+  const working = busy || sync.busy;
+
+  async function run(task: () => Promise<void>, failTitle: string) {
+    setBusy(true);
+    try {
+      await task();
+    } catch (e) {
+      Alert.alert(failTitle, errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onChangePayday(day: number) {
+    await setPaydayDay(db, day);
+    notifyDataChanged();
+  }
+
+  async function onChangeCurrency(code: string) {
+    await setSetting(db, 'currency', code);
+    notifyDataChanged();
+  }
+
+  // ── Google Drive ────────────────────────────────────────────────
+
+  function confirmPull(when?: string) {
+    Alert.alert(
+      'Restore from Google Drive?',
+      `The Drive backup${when ? ` from ${formatWhen(when)}` : ''} will replace everything on this device.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          style: 'destructive',
+          onPress: () =>
+            run(async () => {
+              await pullFromDrive(db);
+              Alert.alert('Restored', 'Your data now matches Google Drive.');
+            }, 'Restore failed'),
+        },
+      ]
+    );
+  }
+
+  function confirmOverwriteDrive() {
+    Alert.alert(
+      'Overwrite Google Drive?',
+      "Drive's copy will be replaced with this device's data.",
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Overwrite',
+          style: 'destructive',
+          onPress: () => run(() => pushToDrive(db, { force: true }).then(() => {}), 'Sync failed'),
+        },
+      ]
+    );
+  }
+
+  function onConnect() {
+    run(async () => {
+      const result = await connectGoogleDrive(db);
+      if (result.status === 'remote-exists') {
+        Alert.alert(
+          'Backup found on Google Drive',
+          `Drive already has Vault data from ${formatWhen(result.remote.modifiedTime)}. Which copy do you want to keep?`,
+          [
+            { text: 'Use Drive data', onPress: () => confirmPull(result.remote.modifiedTime) },
+            { text: 'Use this device', onPress: confirmOverwriteDrive },
+          ]
+        );
+      }
+    }, 'Could not connect');
+  }
+
+  function onSyncNow() {
+    run(async () => {
+      const result = await pushToDrive(db);
+      if (result === 'conflict') {
+        Alert.alert(
+          'Drive has newer changes',
+          'Another device updated your Google Drive backup. Choose which copy to keep.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Use Drive data', onPress: () => confirmPull() },
+            { text: 'Use this device', style: 'destructive', onPress: confirmOverwriteDrive },
+          ]
+        );
+      }
+    }, 'Sync failed');
+  }
+
+  function onDisconnect() {
+    Alert.alert('Disconnect Google Drive?', 'Your data stays on this device and in Drive.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Disconnect', style: 'destructive', onPress: () => run(() => disconnectGoogleDrive(db), 'Error') },
+    ]);
+  }
+
+  // ── Manual file backup ──────────────────────────────────────────
+
+  function onExport() {
+    run(async () => {
+      const backup = await exportBackup(db);
+      await setSetting(db, 'sync.lastExportAt', backup.exportedAt);
+    }, 'Backup failed');
+  }
+
+  async function onRestoreFile() {
+    let picked;
+    try {
+      picked = await pickBackupFile();
+    } catch (e) {
+      Alert.alert('Restore failed', errorMessage(e));
+      return;
+    }
+    if (!picked) return;
+    const backup = picked;
+    Alert.alert(
+      'Replace all data?',
+      `This backup from ${formatWhen(backup.exportedAt)} has ${backup.transactions.length} transactions. Everything on this device will be replaced.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Restore',
+          style: 'destructive',
+          onPress: () =>
+            run(async () => {
+              await restoreBackup(db, backup);
+              notifyDataChanged();
+              Alert.alert('Restored', 'Your data has been restored.');
+            }, 'Restore failed'),
+        },
+      ]
+    );
+  }
+
+  const drive = sync.conflict
+    ? 'Another device changed your Drive backup. Tap “Sync now” to choose which copy to keep.'
+    : sync.error
+      ? `Last sync failed: ${sync.error}`
+      : 'Stored privately in a hidden Vault folder in your Google Drive. Changes upload automatically.';
+
+  return (
+    <View className="flex-1 bg-canvas dark:bg-neutral-950">
+      <ScrollView contentContainerClassName="gap-6 pb-12 pt-2">
+        <ListSection title="Preferences">
+          <NavRow
+            icon="currency_rupee"
+            label="Currency"
+            value={CURRENCIES.find((c) => c.code === currency)?.label ?? currency}
+            onPress={() => setChoosing('currency')}
+          />
+        </ListSection>
+
+        <SecuritySection />
+
+        <ListSection title="Budget" footer="Budgets run from payday to the day before the next payday.">
+          <NavRow
+            icon="calendar_month"
+            label="Payday"
+            value={`${ordinal(paydayDay)} of month`}
+            onPress={() => setChoosing('payday')}
+          />
+          <NavRow
+            icon="today"
+            label="Daily budget"
+            value={customDaily ? `${formatMoney(customDaily, currency)} fixed` : 'Automatic'}
+            onPress={() => router.push('/daily-budget')}
+          />
+          <NavRow icon="payments" label="Plan this cycle’s salary" onPress={() => router.push('/payday')} />
+          <NavRow icon="receipt_long" iconColor="#d97706" label="Bills" onPress={() => router.push('/bills')} />
+          <NavRow icon="category" iconColor="#db2777" label="Needs & Wants categories" onPress={() => router.push('/categories')} />
+        </ListSection>
+
+        <ListSection
+          title="Reminders"
+          footer="Bills remind you 2 days before and on the due date; investments 7 days before they mature.">
+          <ToggleRow
+            icon="notifications_active"
+            label="Nightly check-in"
+            detail="Keeps your streak going"
+            value={reminder?.enabled ?? false}
+            onChange={(v) => onToggleReminder(v)}
+          />
+          <NavRow
+            icon="alarm"
+            label="Check-in time"
+            value={reminder ? formatTime(reminder.time) : '…'}
+            onPress={() => setPickingTime(true)}
+          />
+          <ToggleRow
+            icon="event_available"
+            iconColor="#d97706"
+            label="Bill & maturity reminders"
+            value={reminder?.bills ?? true}
+            onChange={(v) => onToggleFlag('bills', v)}
+          />
+          <ToggleRow
+            icon="bar_chart"
+            label="Weekly review"
+            detail="Sundays at 7 pm"
+            value={reminder?.weekly ?? true}
+            onChange={(v) => onToggleFlag('weekly', v)}
+          />
+        </ListSection>
+
+        <ListSection title="Google Drive sync" footer={drive}>
+          {!sync.available ? (
+            <InfoRow icon="cloud" label="Drive sync" value="Needs a development build" />
+          ) : !sync.user ? (
+            <NavRow
+              icon="cloud"
+              label={sync.ready ? 'Connect Google Drive' : 'Checking…'}
+              disabled={working || !sync.ready}
+              onPress={onConnect}
+            />
+          ) : (
+            [
+              <InfoRow key="acct" icon="person" label="Account" value={sync.user.email} />,
+              <InfoRow
+                key="last"
+                icon="sync"
+                label="Last synced"
+                value={working ? 'Syncing…' : formatWhen(sync.lastSyncAt)}
+              />,
+              <ToggleRow
+                key="auto"
+                icon="cloud"
+                label="Sync automatically"
+                value={sync.autoSync}
+                onChange={(v) => setAutoSync(db, v)}
+              />,
+              <NavRow key="now" icon="sync" label="Sync now" disabled={working} onPress={onSyncNow} />,
+              <NavRow key="pull" icon="file_download" label="Restore from Drive" disabled={working} onPress={() => confirmPull()} />,
+              <NavRow key="off" label="Disconnect" destructive disabled={working} onPress={onDisconnect} />,
+            ]
+          )}
+        </ListSection>
+
+        <ListSection title="Backup file" footer="Saves a .json copy you can keep anywhere (Files, email, another cloud).">
+          <NavRow icon="ios_share" label="Export backup" disabled={working} onPress={onExport} />
+          <NavRow icon="file_download" label="Restore from file" disabled={working} onPress={onRestoreFile} />
+        </ListSection>
+
+        <ListSection title="About">
+          <InfoRow icon="info" label="Version" value={Constants.expoConfig?.version ?? '1.0.0'} />
+        </ListSection>
+      </ScrollView>
+
+      <ChoiceSheet
+        visible={choosing === 'currency'}
+        title="Currency"
+        options={CURRENCIES.map((c) => ({ value: c.code as string, label: c.label }))}
+        value={currency}
+        onSelect={onChangeCurrency}
+        onClose={() => setChoosing(null)}
+      />
+      <ChoiceSheet
+        visible={choosing === 'payday'}
+        title="Which day is your payday?"
+        options={PAYDAY_DAYS.map((d) => ({ value: d, label: `${ordinal(d)} of every month` }))}
+        value={paydayDay}
+        onSelect={onChangePayday}
+        onClose={() => setChoosing(null)}
+      />
+
+      {pickingTime && reminder && (
+        <DateTimePicker
+          mode="time"
+          value={new Date(2000, 0, 1, parseTime(reminder.time).hour, parseTime(reminder.time).minute)}
+          onValueChange={(_, d) => {
+            setPickingTime(false);
+            const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+            onToggleReminder(true, time);
+          }}
+          onDismiss={() => setPickingTime(false)}
+        />
+      )}
+    </View>
+  );
+}

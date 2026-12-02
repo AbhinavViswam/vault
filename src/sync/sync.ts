@@ -1,0 +1,210 @@
+import type { SQLiteDatabase } from 'expo-sqlite';
+import { useSyncExternalStore } from 'react';
+
+import {
+  backupFingerprint,
+  createBackup,
+  parseBackup,
+  restoreBackup,
+  type VaultBackup,
+} from '@/backup/backup';
+import { getSetting, setSetting } from '@/db/repo';
+import { notifyDataChanged } from '@/db/store';
+
+import { downloadBackupFile, findBackupFile, uploadBackupFile, type RemoteFile } from './drive';
+import {
+  isGoogleSignInAvailable,
+  restoreGoogleSession,
+  signInWithGoogle,
+  signOutOfGoogle,
+  type GoogleUser,
+} from './google-auth';
+
+/**
+ * Google Drive sync: one JSON snapshot in the hidden appDataFolder.
+ *
+ * Safety rules:
+ * - A device only auto-uploads after it has synced once (connected or restored), so a
+ *   fresh install can never overwrite a good Drive backup with empty data.
+ * - Before uploading we check the Drive file is the one we last saw. If another device
+ *   changed it, we stop and flag a conflict for the user to resolve.
+ * - Uploads are skipped when the data fingerprint hasn't changed.
+ */
+
+// Device-local settings (prefix `sync.` — excluded from backups).
+const K = {
+  autoSync: 'sync.autoSync',
+  lastSyncAt: 'sync.lastSyncAt',
+  remoteModifiedTime: 'sync.remoteModifiedTime',
+  lastHash: 'sync.lastHash',
+  conflict: 'sync.conflict',
+} as const;
+
+export type SyncState = {
+  /** Native Google Sign-In is present (false in Expo Go). */
+  available: boolean;
+  /** Initial session restore finished. */
+  ready: boolean;
+  user: GoogleUser | null;
+  busy: boolean;
+  autoSync: boolean;
+  lastSyncAt: string | null;
+  /** Drive was changed by another device since our last sync. */
+  conflict: boolean;
+  error: string | null;
+};
+
+let state: SyncState = {
+  available: isGoogleSignInAvailable(),
+  ready: false,
+  user: null,
+  busy: false,
+  autoSync: true,
+  lastSyncAt: null,
+  conflict: false,
+  error: null,
+};
+const listeners = new Set<() => void>();
+
+function update(patch: Partial<SyncState>) {
+  state = { ...state, ...patch };
+  listeners.forEach((l) => l());
+}
+
+export function getSyncState() {
+  return state;
+}
+
+export function useSyncState() {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => {
+        listeners.delete(l);
+      };
+    },
+    () => state
+  );
+}
+
+// Serialize all Drive operations so they never overlap.
+let queue: Promise<unknown> = Promise.resolve();
+function exclusive<T>(task: () => Promise<T>): Promise<T> {
+  const run = queue.then(async () => {
+    update({ busy: true });
+    try {
+      return await task();
+    } finally {
+      update({ busy: false });
+    }
+  });
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function recordSync(db: SQLiteDatabase, remote: RemoteFile, backup: VaultBackup) {
+  const now = new Date().toISOString();
+  await setSetting(db, K.lastSyncAt, now);
+  await setSetting(db, K.remoteModifiedTime, remote.modifiedTime);
+  await setSetting(db, K.lastHash, backupFingerprint(backup));
+  await setSetting(db, K.conflict, '0');
+  update({ lastSyncAt: now, conflict: false, error: null });
+}
+
+/** Loads persisted sync settings and restores the Google session. Call once on startup. */
+export async function initSync(db: SQLiteDatabase) {
+  const [autoSync, lastSyncAt, conflict] = await Promise.all([
+    getSetting(db, K.autoSync),
+    getSetting(db, K.lastSyncAt),
+    getSetting(db, K.conflict),
+  ]);
+  update({ autoSync: autoSync !== '0', lastSyncAt, conflict: conflict === '1' });
+  const user = await restoreGoogleSession();
+  update({ user, ready: true });
+}
+
+export type ConnectResult =
+  | { status: 'cancelled' }
+  | { status: 'uploaded' }
+  /** Drive already has a backup — the UI must ask whether to restore it or overwrite it. */
+  | { status: 'remote-exists'; remote: RemoteFile };
+
+export function connectGoogleDrive(db: SQLiteDatabase): Promise<ConnectResult> {
+  return exclusive(async () => {
+    const user = await signInWithGoogle();
+    if (!user) return { status: 'cancelled' } as const;
+    update({ user, error: null });
+
+    const remote = await findBackupFile();
+    if (remote) return { status: 'remote-exists', remote } as const;
+
+    const backup = await createBackup(db);
+    const uploaded = await uploadBackupFile(JSON.stringify(backup));
+    await recordSync(db, uploaded, backup);
+    return { status: 'uploaded' } as const;
+  });
+}
+
+/**
+ * Uploads local data to Drive. Without `force`, refuses (and flags a conflict) if
+ * another device has updated the Drive copy since this device last synced.
+ */
+export function pushToDrive(db: SQLiteDatabase, { force = false } = {}) {
+  return exclusive(async (): Promise<'uploaded' | 'conflict'> => {
+    const backup = await createBackup(db);
+    const remote = await findBackupFile();
+    const knownRemote = await getSetting(db, K.remoteModifiedTime);
+    if (!force && remote && remote.modifiedTime !== knownRemote) {
+      await setSetting(db, K.conflict, '1');
+      update({ conflict: true });
+      return 'conflict';
+    }
+    const uploaded = await uploadBackupFile(JSON.stringify(backup), remote?.id);
+    await recordSync(db, uploaded, backup);
+    return 'uploaded';
+  });
+}
+
+/** Replaces local data with the Drive copy. */
+export function pullFromDrive(db: SQLiteDatabase) {
+  return exclusive(async () => {
+    const remote = await findBackupFile();
+    if (!remote) throw new Error('There is no Vault backup in this Google Drive yet.');
+    const backup = parseBackup(await downloadBackupFile(remote.id));
+    await restoreBackup(db, backup);
+    // Fingerprint what is now stored locally so the next auto-sync sees "no changes".
+    await recordSync(db, remote, await createBackup(db));
+    notifyDataChanged();
+    return backup;
+  });
+}
+
+/** Background sync: uploads only if signed in, enabled, set up, conflict-free and changed. */
+export async function autoSync(db: SQLiteDatabase) {
+  if (!state.user || !state.autoSync || !state.lastSyncAt || state.conflict || state.busy) return;
+  const backup = await createBackup(db);
+  if (backupFingerprint(backup) === (await getSetting(db, K.lastHash))) return;
+  try {
+    await pushToDrive(db);
+  } catch (e) {
+    update({ error: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+export async function setAutoSync(db: SQLiteDatabase, enabled: boolean) {
+  await setSetting(db, K.autoSync, enabled ? '1' : '0');
+  update({ autoSync: enabled });
+}
+
+export function disconnectGoogleDrive(db: SQLiteDatabase) {
+  return exclusive(async () => {
+    await signOutOfGoogle();
+    await db.runAsync('DELETE FROM settings WHERE key IN (?, ?, ?, ?)', [
+      K.lastSyncAt,
+      K.remoteModifiedTime,
+      K.lastHash,
+      K.conflict,
+    ]);
+    update({ user: null, lastSyncAt: null, conflict: false, error: null });
+  });
+}

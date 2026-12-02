@@ -1,0 +1,269 @@
+import { Host, TextInput } from '@expo/ui';
+import { DateTimePicker } from '@expo/ui/community/datetime-picker';
+import { SegmentedControl } from '@expo/ui/community/segmented-control';
+import { router, Stack, useLocalSearchParams } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
+import { useState } from 'react';
+import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
+
+import {
+  createTransaction,
+  deleteTransaction,
+  getTransaction,
+  listCategories,
+  updateTransaction,
+} from '@/db/repo';
+import { listGoals, type GoalWithSaved } from '@/db/goals-repo';
+import { notifyDataChanged, useQuery } from '@/db/store';
+import {
+  TX_TYPES,
+  TX_TYPE_LABEL,
+  type Category,
+  type TransactionWithCategory,
+  type TxType,
+} from '@/db/types';
+import { fromISODate, toISODate } from '@/lib/dates';
+import { minorToInput, parseMoney } from '@/lib/money';
+import { TYPE_CLASSES, TYPE_COLOR, usePalette } from '@/lib/palette';
+import { AppButton } from '@/components/button';
+
+export default function TransactionScreen() {
+  const params = useLocalSearchParams<{ id?: string; type?: TxType }>();
+  const id = params.id ? Number(params.id) : undefined;
+
+  const { data: existing } = useQuery(`tx:${id ?? 'new'}`, (db) =>
+    id ? getTransaction(db, id) : Promise.resolve(null)
+  );
+  const { data: categories } = useQuery('categories:all', (db) => listCategories(db));
+  const { data: goals } = useQuery('goals', listGoals);
+
+  const title = id ? 'Edit transaction' : 'New transaction';
+  // Wait for data so uncontrolled native inputs get the right initial values.
+  const ready = categories !== undefined && existing !== undefined && goals !== undefined;
+
+  return (
+    <>
+      <Stack.Screen options={{ title }} />
+      {ready && (
+        <TransactionForm
+          existing={existing}
+          goals={goals}
+          categories={categories}
+          initialType={existing?.type ?? params.type ?? 'expense'}
+        />
+      )}
+    </>
+  );
+}
+
+function TransactionForm({
+  existing,
+  categories,
+  goals,
+  initialType,
+}: {
+  existing: TransactionWithCategory | null;
+  categories: Category[];
+  goals: GoalWithSaved[];
+  initialType: TxType;
+}) {
+  const db = useSQLiteContext();
+  const colors = usePalette();
+
+  const [type, setType] = useState<TxType>(initialType);
+  const [goalId, setGoalId] = useState<number | null>(existing?.goal_id ?? null);
+  const [categoryId, setCategoryId] = useState<number | undefined>(existing?.category_id);
+  const [amountText, setAmountText] = useState(existing ? minorToInput(existing.amount) : '');
+  const [note, setNote] = useState(existing?.note ?? '');
+  const [date, setDate] = useState(existing?.date ?? toISODate(new Date()));
+  const [showDatePicker, setShowDatePicker] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const typeCategories = categories.filter((c) => c.type === type);
+  const selectedCategory = typeCategories.find((c) => c.id === categoryId) ?? typeCategories[0];
+
+  async function save() {
+    const amount = parseMoney(amountText);
+    if (amount === null) return setError('Enter an amount greater than 0.');
+    if (!selectedCategory) return setError('Pick a category.');
+    setSaving(true);
+    try {
+      const input = {
+        type,
+        category_id: selectedCategory.id,
+        amount,
+        note: note.trim(),
+        date,
+        goal_id: goalId,
+      };
+      if (existing) await updateTransaction(db, existing.id, input);
+      else await createTransaction(db, input);
+      notifyDataChanged();
+      router.back();
+    } catch (e) {
+      setSaving(false);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  function confirmDelete() {
+    if (!existing) return;
+    Alert.alert('Delete transaction?', 'This cannot be undone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          await deleteTransaction(db, existing.id);
+          notifyDataChanged();
+          router.back();
+        },
+      },
+    ]);
+  }
+
+  const fieldStyle = {
+    backgroundColor: colors.field,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    width: '100%' as const,
+  };
+
+  return (
+    <ScrollView
+      className="flex-1 bg-canvas dark:bg-neutral-950"
+      contentContainerClassName="gap-5 p-5 pb-16"
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets>
+      <SegmentedControl
+        values={TX_TYPES.map((t) => TX_TYPE_LABEL[t])}
+        selectedIndex={TX_TYPES.indexOf(type)}
+        tintColor={TYPE_COLOR[type]}
+        onChange={(e) => {
+          setType(TX_TYPES[e.nativeEvent.selectedSegmentIndex]);
+          setCategoryId(undefined);
+        }}
+      />
+
+      <Field label="Amount">
+        <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
+          <TextInput
+            defaultValue={amountText}
+            onChangeText={(t) => {
+              setAmountText(t);
+              setError(null);
+            }}
+            placeholder="0.00"
+            keyboardType="decimal-pad"
+            autoFocus={!existing}
+            style={fieldStyle}
+            textStyle={{ fontSize: 28, fontWeight: '700', color: TYPE_COLOR[type] }}
+            placeholderTextColor={colors.textMuted}
+          />
+        </Host>
+      </Field>
+
+      <Field label="Category">
+        <View className="flex-row flex-wrap gap-2">
+          {typeCategories.map((c) => {
+            const selected = c.id === selectedCategory?.id;
+            return (
+              <Pressable
+                key={c.id}
+                onPress={() => setCategoryId(c.id)}
+                className={`rounded-full px-4 py-2 ${
+                  selected ? TYPE_CLASSES[type].bg : 'bg-white dark:bg-neutral-800'
+                }`}>
+                <Text
+                  className={`text-sm font-medium ${
+                    selected ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'
+                  }`}>
+                  {c.name}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Field>
+
+      {type === 'saving' && goals.length > 0 && (
+        <Field label="Towards a goal">
+          <View className="flex-row flex-wrap gap-2">
+            {[null, ...goals].map((g) => {
+              const selected = (g?.id ?? null) === goalId;
+              return (
+                <Pressable
+                  key={g?.id ?? 'none'}
+                  onPress={() => setGoalId(g?.id ?? null)}
+                  className={`rounded-full px-4 py-2 ${selected ? 'bg-saving' : 'bg-white dark:bg-neutral-800'}`}>
+                  <Text
+                    className={`text-sm font-medium ${selected ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'}`}>
+                    {g ? `${g.emoji} ${g.name}` : 'No goal'}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Field>
+      )}
+
+      <Field label="Date">
+        <Pressable
+          onPress={() => setShowDatePicker(true)}
+          className="rounded-2xl bg-white px-4 py-3.5 dark:bg-neutral-800">
+          <Text className="text-base text-ink dark:text-neutral-50">
+            {fromISODate(date).toLocaleDateString(undefined, { dateStyle: 'medium' })}
+          </Text>
+        </Pressable>
+        {/* On Android this opens as a Material dialog while mounted. */}
+        {showDatePicker && (
+          <DateTimePicker
+            value={fromISODate(date)}
+            maximumDate={new Date()}
+            accentColor={colors.brand}
+            onValueChange={(_, d) => {
+              setShowDatePicker(false);
+              setDate(toISODate(d));
+            }}
+            onDismiss={() => setShowDatePicker(false)}
+          />
+        )}
+      </Field>
+
+      <Field label="Note">
+        <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
+          <TextInput
+            defaultValue={note}
+            onChangeText={setNote}
+            placeholder="Optional"
+            maxLength={200}
+            style={fieldStyle}
+            textStyle={{ fontSize: 16, color: colors.text }}
+            placeholderTextColor={colors.textMuted}
+          />
+        </Host>
+      </Field>
+
+      {error && <Text className="text-sm text-expense">{error}</Text>}
+
+      <AppButton
+        color={TYPE_COLOR[type]}
+        label={existing ? 'Save changes' : `Add ${TX_TYPE_LABEL[type].toLowerCase()}`}
+        busy={saving}
+        onPress={save}
+      />
+      {existing && <AppButton variant="text" color="#e11d48" label="Delete" onPress={confirmDelete} />}
+    </ScrollView>
+  );
+}
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <View className="gap-2">
+      <Text className="text-sm font-semibold uppercase tracking-wide text-muted">{label}</Text>
+      {children}
+    </View>
+  );
+}
