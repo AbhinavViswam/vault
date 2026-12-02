@@ -88,7 +88,7 @@ export default function InvestmentScreen() {
   }
 
   function confirmRemoveTopUp(topUpId: number, amount: number) {
-    Alert.alert(`Remove ${fmt(amount)}?`, 'Only removes it from this investment.', [
+    Alert.alert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or pot withdrawal it made — as if it never happened.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

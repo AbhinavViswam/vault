@@ -14,12 +14,17 @@ import {
   type Goal,
   type Investment,
   type InvestmentTopUp,
+  type Pot,
+  type PotMove,
   type Transaction,
 } from '@/db/types';
 import { toISODate } from '@/lib/dates';
 
 /** Settings with this prefix are device-local bookkeeping (sync state) and never leave the device. */
 export const LOCAL_ONLY_PREFIX = 'sync.';
+/** Per-phone state (e.g. which notifications were already sent) — never backed up or restored. */
+export const DEVICE_PREFIX = 'device.';
+const isLocalOnly = (key: string) => key.startsWith(LOCAL_ONLY_PREFIX) || key.startsWith(DEVICE_PREFIX);
 
 /**
  * Portable snapshot of everything in the vault. JSON (not the raw .db file) so it
@@ -41,17 +46,19 @@ export type VaultBackup = {
   goals?: Goal[];
   investments?: Investment[];
   investmentTopUps?: InvestmentTopUp[];
+  pots?: Pot[];
+  potMoves?: PotMove[];
 };
 
 const SUPPORTED_FORMATS = [1, 2];
 
 export async function createBackup(db: SQLiteDatabase): Promise<VaultBackup> {
-  const [categories, transactions, settings, budgetPlans, checkins, bills, billPayments, goals, investments, investmentTopUps] =
+  const [categories, transactions, settings, budgetPlans, checkins, bills, billPayments, goals, investments, investmentTopUps, pots, potMoves] =
     await Promise.all([
     db.getAllAsync<Category>('SELECT * FROM categories ORDER BY id'),
     db.getAllAsync<Transaction>('SELECT * FROM transactions ORDER BY id'),
     db.getAllAsync<{ key: string; value: string }>(
-      `SELECT key, value FROM settings WHERE key NOT LIKE '${LOCAL_ONLY_PREFIX}%' ORDER BY key`
+      `SELECT key, value FROM settings WHERE key NOT LIKE '${LOCAL_ONLY_PREFIX}%' AND key NOT LIKE '${DEVICE_PREFIX}%' ORDER BY key`
     ),
     db.getAllAsync<BudgetPlan>('SELECT * FROM budget_plans ORDER BY id'),
     db.getAllAsync<Checkin>('SELECT * FROM checkins ORDER BY date'),
@@ -60,6 +67,8 @@ export async function createBackup(db: SQLiteDatabase): Promise<VaultBackup> {
     db.getAllAsync<Goal>('SELECT * FROM goals ORDER BY id'),
     db.getAllAsync<Investment>('SELECT * FROM investments ORDER BY id'),
     db.getAllAsync<InvestmentTopUp>('SELECT * FROM investment_topups ORDER BY id'),
+    db.getAllAsync<Pot>('SELECT * FROM pots ORDER BY id'),
+    db.getAllAsync<PotMove>('SELECT * FROM pot_moves ORDER BY id'),
   ]);
   return {
     app: 'vault',
@@ -76,6 +85,8 @@ export async function createBackup(db: SQLiteDatabase): Promise<VaultBackup> {
     goals,
     investments,
     investmentTopUps,
+    pots,
+    potMoves,
   };
 }
 
@@ -107,7 +118,7 @@ export function assertBackup(value: unknown): asserts value is VaultBackup {
   if (
     (v.budgetPlans !== undefined && !Array.isArray(v.budgetPlans)) ||
     (v.checkins !== undefined && !Array.isArray(v.checkins)) ||
-    [v.bills, v.billPayments, v.goals, v.investments, v.investmentTopUps].some((x) => x !== undefined && !Array.isArray(x))
+    [v.bills, v.billPayments, v.goals, v.investments, v.investmentTopUps, v.pots, v.potMoves].some((x) => x !== undefined && !Array.isArray(x))
   ) {
     throw new Error('Backup file is incomplete.');
   }
@@ -122,10 +133,10 @@ export function assertBackup(value: unknown): asserts value is VaultBackup {
 export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
   await db.withExclusiveTransactionAsync(async (tx) => {
     await tx.execAsync(
-      `DELETE FROM investment_topups; DELETE FROM investments; DELETE FROM bill_payments; DELETE FROM bills; DELETE FROM checkins; DELETE FROM budget_plans;
+      `DELETE FROM pot_moves; DELETE FROM pots; DELETE FROM investment_topups; DELETE FROM investments; DELETE FROM bill_payments; DELETE FROM bills; DELETE FROM checkins; DELETE FROM budget_plans;
        DELETE FROM transactions; DELETE FROM goals; DELETE FROM categories;`
     );
-    await tx.runAsync('DELETE FROM settings WHERE key NOT LIKE ?', `${LOCAL_ONLY_PREFIX}%`);
+    await tx.runAsync('DELETE FROM settings WHERE key NOT LIKE ? AND key NOT LIKE ?', `${LOCAL_ONLY_PREFIX}%`, `${DEVICE_PREFIX}%`);
     for (const c of backup.categories) {
       await tx.runAsync(
         'INSERT INTO categories (id, name, type, archived, bucket) VALUES (?, ?, ?, ?, ?)',
@@ -152,8 +163,8 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
     }
     for (const t of backup.transactions) {
       await tx.runAsync(
-        `INSERT INTO transactions (id, type, category_id, amount, note, date, created_at, updated_at, goal_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO transactions (id, type, category_id, amount, note, date, created_at, updated_at, goal_id, pot_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         t.id,
         t.type,
         t.category_id,
@@ -162,11 +173,12 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
         t.date,
         t.created_at,
         t.updated_at,
-        t.goal_id ?? null
+        t.goal_id ?? null,
+        t.pot_id ?? null
       );
     }
     for (const s of backup.settings) {
-      if (s.key.startsWith(LOCAL_ONLY_PREFIX)) continue;
+      if (isLocalOnly(s.key)) continue;
       await tx.runAsync('INSERT INTO settings (key, value) VALUES (?, ?)', s.key, s.value);
     }
     for (const p of backup.budgetPlans ?? []) {
@@ -220,8 +232,8 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
     for (const i of backup.investments ?? []) {
       await tx.runAsync(
         `INSERT INTO investments (id, name, kind, amount, rate_bp, compounding, start_date, maturity_date,
-           current_value, value_date, status, saving_tx_id, payout_tx_id, closed_at, renewed, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           current_value, value_date, status, saving_tx_id, payout_tx_id, closed_at, renewed, funding_move_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         i.id,
         i.name,
         i.kind,
@@ -237,18 +249,45 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
         i.payout_tx_id,
         i.closed_at,
         i.renewed ?? 0,
+        i.funding_move_id ?? null,
         i.created_at
       );
     }
     for (const t of backup.investmentTopUps ?? []) {
       await tx.runAsync(
-        'INSERT INTO investment_topups (id, investment_id, date, amount, transaction_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO investment_topups (id, investment_id, date, amount, transaction_id, funding_move_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
         t.id,
         t.investment_id,
         t.date,
         t.amount,
         t.transaction_id,
+        t.funding_move_id ?? null,
         t.created_at
+      );
+    }
+    for (const p of backup.pots ?? []) {
+      await tx.runAsync(
+        'INSERT INTO pots (id, name, emoji, rate_bp, compounding, archived, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        p.id,
+        p.name,
+        p.emoji,
+        p.rate_bp,
+        p.compounding,
+        p.archived,
+        p.created_at
+      );
+    }
+    for (const m of backup.potMoves ?? []) {
+      await tx.runAsync(
+        'INSERT INTO pot_moves (id, kind, pot_id, to_pot_id, amount, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        m.id,
+        m.kind,
+        m.pot_id,
+        m.to_pot_id,
+        m.amount,
+        m.date,
+        m.note ?? '',
+        m.created_at
       );
     }
   });
@@ -291,6 +330,8 @@ export function backupFingerprint(backup: VaultBackup) {
     backup.goals ?? [],
     backup.investments ?? [],
     backup.investmentTopUps ?? [],
+    backup.pots ?? [],
+    backup.potMoves ?? [],
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {

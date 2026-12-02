@@ -55,6 +55,31 @@ export type Transaction = {
   updated_at: string;
   /** Savings goal this saving contributes to. */
   goal_id: number | null;
+  /** Savings pot this saving is kept in. */
+  pot_id: number | null;
+};
+
+export type Pot = {
+  id: number;
+  name: string;
+  emoji: string;
+  /** Optional interest in basis points (0 = none). */
+  rate_bp: number;
+  compounding: Compounding;
+  archived: number;
+  created_at: string;
+};
+
+export type PotMove = {
+  id: number;
+  kind: 'withdraw' | 'transfer' | 'set';
+  pot_id: number;
+  /** Destination pot for transfers. */
+  to_pot_id: number | null;
+  amount: number;
+  date: string;
+  note: string;
+  created_at: string;
 };
 
 export type TransactionWithCategory = Transaction & { category_name: string };
@@ -67,6 +92,8 @@ export type TransactionInput = {
   date: string;
   /** Only meaningful for savings. */
   goal_id?: number | null;
+  /** Savings pot it's kept in (savings only). `undefined` leaves it unchanged on update. */
+  pot_id?: number | null;
 };
 
 export type Totals = Record<TxType, number>;
@@ -129,6 +156,8 @@ export type Investment = {
   closed_at: string | null;
   /** 1 when it was renewed into a new investment (its money lives on there). */
   renewed: number;
+  /** Pot withdrawal that paid for it, if it came out of a savings pot. */
+  funding_move_id: number | null;
   created_at: string;
 };
 
@@ -139,5 +168,7 @@ export type InvestmentTopUp = {
   date: string;
   amount: number;
   transaction_id: number | null;
+  /** Pot withdrawal that paid for this top-up, if any. */
+  funding_move_id: number | null;
   created_at: string;
 };

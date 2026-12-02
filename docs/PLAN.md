@@ -192,16 +192,23 @@ New packages (all free): `expo-notifications` (local only, no push server),
 
 | # | Milestone | Features | Status |
 |---|---|---|---|
-| 0 | Foundation | Phase 1 screens, SQLite, backup, Drive sync code, Android dev build | ✅ / 🔧 |
-| 1 | **Payday plan** | v2 migration · category buckets · cycles · Payday Mode (F1) · cycle overview (F8) · onboarding | 🔧 built, on-phone walkthrough pending |
-| 2 | **Daily habit** | Today tab · daily budget + quick log (F2) · check-in (F3) · streak (F7) · notifications | 🔧 built, on-phone walkthrough pending |
-| 3 | **Bills & goals** | Bills tracker (F5) · goals (F6) · weekly review (F4) | 🔧 built, on-phone walkthrough pending |
-| 4 | **Coach v1** | Insight engine + chips + insight cards (F9.1) | 🔧 built, on-phone walkthrough pending |
-| 4b | **Investments** | FD/RD/PPF/savings/MF/SIP/gold with interest growth, maturity value, top-ups, manual market value, renew/close (interest → income), maturity reminders, Coach + backup (schema v5) | 🔧 built, on-phone walkthrough pending |
-| 5 | **Cloud on** | Google Cloud setup · Drive sync tested end-to-end · backup format 2 | 🔧 |
+| 0 | Foundation | Phase 1 screens, SQLite, backup, Drive sync code, Android dev build | ✅ |
+| 1 | **Payday plan** | v2 migration · category buckets · cycles · Payday Mode (F1) · cycle overview (F8) · onboarding | ✅ |
+| 2 | **Daily habit** | Today tab · daily budget + quick log (F2) · check-in (F3) · streak (F7) · notifications | ✅ |
+| 3 | **Bills & goals** | Bills tracker (F5) · goals (F6) · weekly review (F4) | ✅ |
+| 4 | **Coach v1** | Insight engine + chips + insight cards (F9.1) | ✅ |
+| 4b | **Investments** | FD/RD/PPF/savings/MF/SIP/gold with interest, maturity, top-ups, renew/close, maturity reminders (schema v5) | ✅ |
+| 4c | **UI redesign** | Clean violet design, light + dark mode, charts, floating +, celebrations, greeting | ✅ |
+| 4d | **Total money** | In hand + Savings + Investments, opening balance, renew/close fixes (schema v6) | ✅ |
+| 5 | **Cloud on** | Google Cloud set up · Drive sync tested on device | ✅ |
+| 7 | **Release polish** | App icon (V-shield + keyhole) & splash wordmark · app lock (PIN/fingerprint, forgot-PIN) · R8 + ARM release APK (~28 MB) | ✅ (own Play keystore ⬜, CSV export ⬜) |
+| 8 | **Smart notifications** | 4 groups, max 3/day, cheeky tone, instant alerts, background refresh | 🔧 built, on-phone check pending |
+| 9 | **Savings pots** | Where saved money is kept: interest, withdraw/move/correct, funding investments from pots (schema v7–v8) | 🔧 built, on-phone check pending |
+| 10 | **6-step onboarding** | Restore from Drive · basics · money you have · existing savings/FDs · reminders & lock · plan salary | 🔧 built, on-phone check pending |
 | 6 | **Coach v2** | On-device LLM download + chat (F9.2) | ⬜ |
-| 7 | **Release polish** | App icon/splash, app lock (fingerprint/PIN), CSV export, own release keystore, signed APK | ⬜ |
 | later | Multi-device merge | UUID ids + per-row merge (only if two phones are used together) | ⬜ |
+
+**Current state in detail: see [`HANDOFF.md`](HANDOFF.md).**
 
 Each milestone ends with: typecheck + lint + expo-doctor clean, `domain/` unit tests passing,
 and a manual run-through on the phone.
@@ -212,7 +219,7 @@ and a manual run-through on the phone.
 |---|---|
 | Dev build on USB phone | `npm run android` (Android SDK + JDK already on this PC) |
 | Daily dev | `npm start` → hot reload |
-| Standalone APK | `npx expo run:android --variant release` |
+| Standalone APK | see HANDOFF §8 (`gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a`) |
 | Google Drive setup | `docs/google-drive-setup.md` (debug SHA‑1 `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`) |
 
 ## Technical notes

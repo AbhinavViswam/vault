@@ -26,6 +26,7 @@ import { fromISODate, toISODate } from '@/lib/dates';
 import { minorToInput, parseMoney } from '@/lib/money';
 import { TYPE_CLASSES, TYPE_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
+import { PotPicker } from '@/components/pot-picker';
 
 export default function TransactionScreen() {
   const params = useLocalSearchParams<{ id?: string; type?: TxType }>();
@@ -72,6 +73,7 @@ function TransactionForm({
 
   const [type, setType] = useState<TxType>(initialType);
   const [goalId, setGoalId] = useState<number | null>(existing?.goal_id ?? null);
+  const [potId, setPotId] = useState<number | null>(existing?.pot_id ?? null);
   const [categoryId, setCategoryId] = useState<number | undefined>(existing?.category_id);
   const [amountText, setAmountText] = useState(existing ? minorToInput(existing.amount) : '');
   const [note, setNote] = useState(existing?.note ?? '');
@@ -96,6 +98,7 @@ function TransactionForm({
         note: note.trim(),
         date,
         goal_id: goalId,
+        pot_id: type === 'saving' ? potId : null,
       };
       if (existing) await updateTransaction(db, existing.id, input);
       else await createTransaction(db, input);
@@ -208,6 +211,8 @@ function TransactionForm({
           </View>
         </Field>
       )}
+
+      {type === 'saving' && <PotPicker value={potId} onChange={setPotId} />}
 
       <Field label="Date">
         <Pressable

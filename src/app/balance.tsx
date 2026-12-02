@@ -47,7 +47,7 @@ function BalanceForm({ worth }: { worth: Worth }) {
     ['− Put in Savings', fmt(totals.saving)],
   ];
   const returned = worth.inHandFromLogs - (totals.income - totals.expense - totals.saving);
-  if (returned > 0) rows.push(['+ Back from closed investments', fmt(returned)]);
+  if (returned > 0) rows.push(['+ Taken out of pots / closed investments', fmt(returned)]);
 
   return (
     <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-5 p-5" keyboardShouldPersistTaps="handled">

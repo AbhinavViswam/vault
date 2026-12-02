@@ -3,6 +3,7 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { addMonthsISO, monthsBetween, summarize, type InvestmentSummary } from '@/domain/investments';
 import { toISODate } from '@/lib/dates';
 
+import { addPotMove } from './pots-repo';
 import type { Investment, InvestmentTopUp, TxType } from './types';
 
 export type InvestmentWithTopUps = Investment & { topUps: InvestmentTopUp[] };
@@ -66,6 +67,31 @@ function savingCategory(db: SQLiteDatabase, kind: Investment['kind']) {
   return categoryId(db, 'saving', kind === 'fd' || kind === 'rd' ? ['Fixed deposit', 'Investments'] : ['Investments']);
 }
 
+/**
+ * Where the money for an investment came from:
+ * - `undefined`/`null`: already invested before — nothing else changes
+ * - `'month'`: this month's money (In hand) — recorded as a saving
+ * - a pot id: taken out of that savings pot
+ */
+export type Funding = null | 'month' | number;
+
+async function recordFunding(
+  db: SQLiteDatabase,
+  inv: Pick<Investment, 'kind' | 'name'>,
+  amount: number,
+  date: string,
+  funding: Funding | undefined
+) {
+  if (funding === null || funding === undefined) return { txId: null, moveId: null };
+  // Money out of a pot goes through "In hand" into the investment, so totals stay exact:
+  // pot −X, then a saving of X that's locked inside the investment.
+  const moveId =
+    typeof funding === 'number'
+      ? await addPotMove(db, { kind: 'withdraw', pot_id: funding, amount, date, note: `Moved to ${inv.name}` })
+      : null;
+  return { txId: await recordSaving(db, inv, amount, date), moveId };
+}
+
 async function recordSaving(db: SQLiteDatabase, inv: Pick<Investment, 'kind' | 'name'>, amount: number, date: string) {
   const res = await db.runAsync(
     'INSERT INTO transactions (type, category_id, amount, note, date) VALUES (?, ?, ?, ?, ?)',
@@ -85,7 +111,7 @@ async function recordSaving(db: SQLiteDatabase, inv: Pick<Investment, 'kind' | '
 export async function saveInvestment(
   db: SQLiteDatabase,
   input: InvestmentInput,
-  opts: { id?: number; fromSavings?: boolean } = {}
+  opts: { id?: number; funding?: Funding } = {}
 ) {
   if (opts.id) {
     const id = opts.id;
@@ -100,6 +126,14 @@ export async function saveInvestment(
         input.compounding,
         input.start_date,
         input.maturity_date,
+        id
+      );
+      // Keep the pot withdrawal that paid for it in step too.
+      await db.runAsync(
+        `UPDATE pot_moves SET amount = ?, date = ?, note = ? WHERE id = (SELECT funding_move_id FROM investments WHERE id = ?)`,
+        input.amount,
+        input.start_date,
+        `Moved to ${input.name}`,
         id
       );
       // Keep the linked savings entry in step with the investment.
@@ -117,10 +151,10 @@ export async function saveInvestment(
 
   let newId = 0;
   await db.withTransactionAsync(async () => {
-    const txId = opts.fromSavings ? await recordSaving(db, input, input.amount, input.start_date) : null;
+    const { txId, moveId } = await recordFunding(db, input, input.amount, input.start_date, opts.funding);
     const res = await db.runAsync(
-      `INSERT INTO investments (name, kind, amount, rate_bp, compounding, start_date, maturity_date, saving_tx_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO investments (name, kind, amount, rate_bp, compounding, start_date, maturity_date, saving_tx_id, funding_move_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       input.name,
       input.kind,
       input.amount,
@@ -128,7 +162,8 @@ export async function saveInvestment(
       input.compounding,
       input.start_date,
       input.maturity_date,
-      txId
+      txId,
+      moveId
     );
     newId = res.lastInsertRowId;
   });
@@ -141,22 +176,30 @@ export async function addTopUp(
   inv: Pick<Investment, 'id' | 'kind' | 'name'>,
   amount: number,
   date: string,
-  fromSavings: boolean
+  funding: Funding
 ) {
   await db.withTransactionAsync(async () => {
-    const txId = fromSavings ? await recordSaving(db, inv, amount, date) : null;
+    const { txId, moveId } = await recordFunding(db, inv, amount, date, funding);
     await db.runAsync(
-      'INSERT INTO investment_topups (investment_id, date, amount, transaction_id) VALUES (?, ?, ?, ?)',
+      'INSERT INTO investment_topups (investment_id, date, amount, transaction_id, funding_move_id) VALUES (?, ?, ?, ?, ?)',
       inv.id,
       date,
       amount,
-      txId
+      txId,
+      moveId
     );
   });
 }
 
+/** Removes a top-up entered by mistake — along with the saving and pot withdrawal it created. */
 export async function removeTopUp(db: SQLiteDatabase, topUpId: number) {
-  await db.runAsync('DELETE FROM investment_topups WHERE id = ?', topUpId);
+  await db.withTransactionAsync(async () => {
+    const t = await db.getFirstAsync<InvestmentTopUp>('SELECT * FROM investment_topups WHERE id = ?', topUpId);
+    if (!t) return;
+    if (t.transaction_id) await db.runAsync('DELETE FROM transactions WHERE id = ?', t.transaction_id);
+    if (t.funding_move_id) await db.runAsync('DELETE FROM pot_moves WHERE id = ?', t.funding_move_id);
+    await db.runAsync('DELETE FROM investment_topups WHERE id = ?', topUpId);
+  });
 }
 
 /** Records today's market value for a mutual fund, gold, etc. Pass null to go back to the estimate. */

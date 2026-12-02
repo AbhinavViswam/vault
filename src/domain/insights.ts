@@ -162,7 +162,7 @@ export function canIBuy(s: Snapshot, price: number, what: string, fmt: Fmt): Ans
 // ── My savings ─────────────────────────────────────────────────────
 
 export function mySavings(s: Snapshot, fmt: Fmt): Answer {
-  const lines = [`You’ve saved ${fmt(s.totalSavedAllTime)} in total.`];
+  const lines = [`You have ${fmt(s.totalSavedAllTime)} saved & invested in total.`];
   if (s.plan) {
     const planned = s.plan.savings;
     lines.push(

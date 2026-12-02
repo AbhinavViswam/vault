@@ -1,0 +1,33 @@
+import * as BackgroundTask from 'expo-background-task';
+import * as SQLite from 'expo-sqlite';
+import * as TaskManager from 'expo-task-manager';
+
+import { sendInstantAlerts, syncReminders } from './reminders';
+
+/**
+ * Every few hours Android wakes Vault briefly so notifications are planned from fresh
+ * numbers even if the app isn't opened. (Xiaomi & co. need "Autostart" allowed.)
+ */
+const TASK = 'vault-refresh-notifications';
+
+// Must be defined at module scope so it exists when Android starts the app headless.
+TaskManager.defineTask(TASK, async () => {
+  try {
+    const db = await SQLite.openDatabaseAsync('vault.db');
+    await sendInstantAlerts(db);
+    await syncReminders(db);
+    return BackgroundTask.BackgroundTaskResult.Success;
+  } catch {
+    return BackgroundTask.BackgroundTaskResult.Failed;
+  }
+});
+
+/** Registers the refresh (minutes between runs; Android decides the exact time). */
+export async function registerBackgroundRefresh() {
+  try {
+    if (await TaskManager.isTaskRegisteredAsync(TASK)) return;
+    await BackgroundTask.registerTaskAsync(TASK, { minimumInterval: 180 });
+  } catch {
+    // Not available (e.g. Expo Go) — in-app re-planning still works.
+  }
+}

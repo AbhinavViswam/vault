@@ -1,10 +1,11 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { summarize } from '@/domain/investments';
-import { netWorth } from '@/domain/net-worth';
+import { netWorth, openingFor } from '@/domain/net-worth';
 import { toISODate } from '@/lib/dates';
 
 import { listInvestments } from './investments-repo';
+import { potTotals } from './pots-repo';
 import { getSetting, getTotals, setSetting } from './repo';
 
 /** Money you had before you started logging in Vault (minor units). */
@@ -22,15 +23,17 @@ export function setOpeningBalance(db: SQLiteDatabase, minor: number) {
 
 /** Total money: in hand + savings + investments, from everything logged. */
 export async function getNetWorth(db: SQLiteDatabase) {
-  const [opening, totals, investments] = await Promise.all([
+  const [opening, totals, investments, pots] = await Promise.all([
     getOpeningBalance(db),
     getTotals(db),
     listInvestments(db, { includeClosed: true }),
+    potTotals(db),
   ]);
   const today = toISODate(new Date());
   const result = netWorth({
     opening: opening ?? 0,
     totals,
+    pots,
     investments: investments.map((i) => ({
       status: i.status,
       renewed: i.renewed === 1,
@@ -42,4 +45,44 @@ export async function getNetWorth(db: SQLiteDatabase) {
     })),
   });
   return { ...result, totals, opening };
+}
+
+/** Bank + wallet amount typed during setup, kept until the first salary plan is saved. */
+const SETUP_BALANCE_KEY = 'device.setupBalance';
+
+/** Records "money I have right now" during setup. */
+export async function setSetupBalance(db: SQLiteDatabase, minor: number) {
+  await setSetting(db, SETUP_BALANCE_KEY, JSON.stringify({ amount: Math.round(minor), date: toISODate(new Date()) }));
+  const { inHandFromLogs } = await getNetWorth(db);
+  await setOpeningBalance(db, openingFor(minor, inHandFromLogs));
+}
+
+/**
+ * After planning salary during setup (or later for that same cycle): the balance typed
+ * earlier already included that salary, so subtract `income` from `opening_balance` so it
+ * isn't counted twice — while preserving any expenses/savings/adjustments logged in between.
+ */
+export async function reapplySetupBalance(
+  db: SQLiteDatabase,
+  income: number,
+  cycle: { start: string; end: string },
+  currentCycleStart: string = cycle.start
+) {
+  const raw = await getSetting(db, SETUP_BALANCE_KEY);
+  if (raw === null) return;
+  let setup: { amount: number; date: string };
+  try {
+    setup = JSON.parse(raw);
+  } catch {
+    setup = { amount: Number(raw), date: cycle.start };
+  }
+  // Only the salary of the cycle you set Vault up in is already inside that balance.
+  const inSetupCycle = setup.date >= cycle.start && setup.date <= cycle.end;
+  if (inSetupCycle) {
+    const opening = await getOpeningBalance(db);
+    await setOpeningBalance(db, (opening ?? 0) - income);
+  }
+  if (inSetupCycle || setup.date < currentCycleStart) {
+    await db.runAsync('DELETE FROM settings WHERE key = ?', SETUP_BALANCE_KEY);
+  }
 }

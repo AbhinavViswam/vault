@@ -5,7 +5,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
-import { getInvestment, saveInvestment, type InvestmentView } from '@/db/investments-repo';
+import { getInvestment, saveInvestment, type Funding, type InvestmentView } from '@/db/investments-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import {
   addMonthsISO,
@@ -26,8 +26,7 @@ import { fromISODate, toISODate } from '@/lib/dates';
 import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
-import { Card } from '@/components/card';
-import { ToggleRow } from '@/components/list';
+import { FundingPicker } from '@/components/funding-picker';
 
 const TERMS = [6, 12, 24, 36, 60];
 type Term = number | 'custom' | 'none';
@@ -75,7 +74,7 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
   const [term, setTerm] = useState<Term>(init.term);
   const [customDate, setCustomDate] = useState<string | null>(init.custom);
   const [picking, setPicking] = useState<'start' | 'maturity' | null>(null);
-  const [fromSavings, setFromSavings] = useState(false);
+  const [funding, setFunding] = useState<Funding>(null);
   const [error, setError] = useState<string | null>(null);
 
   const amount = parseMoney(amountText);
@@ -134,7 +133,7 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
     const id = await saveInvestment(
       db,
       { name: name.trim(), kind, amount, rate_bp: rate, compounding, start_date: start, maturity_date: maturity },
-      { id: inv?.id, fromSavings: !inv && !info.recurring && fromSavings }
+      { id: inv?.id, funding: !inv && !info.recurring ? funding : null }
     );
     notifyDataChanged();
     if (inv) router.back();
@@ -264,17 +263,7 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
         </View>
       )}
 
-      {!inv && !info.recurring && (
-        <View className="gap-1">
-          <Card className="overflow-hidden">
-            <ToggleRow label="Paid from my savings now" value={fromSavings} onChange={setFromSavings} />
-          </Card>
-          <Text className="text-xs text-muted">
-            Turn on if this money comes out of this month’s salary. It will count as savings in your plan. Leave off
-            for an investment you already had.
-          </Text>
-        </View>
-      )}
+      {!inv && !info.recurring && <FundingPicker value={funding} onChange={setFunding} />}
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 

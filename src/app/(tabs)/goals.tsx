@@ -1,8 +1,13 @@
 import { router } from 'expo-router';
+import { useSQLiteContext } from 'expo-sqlite';
+import { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Card } from '@/components/card';
+import { ChoiceSheet } from '@/components/list';
+import { assignUnassigned, listPots, unassignedSavings, type PotView } from '@/db/pots-repo';
+import { notifyDataChanged , useQuery } from '@/db/store';
 import { GrowthLine } from '@/components/charts';
 import { listMonthlySavings } from '@/db/daily-repo';
 import { Icon, type IconName } from '@/components/icon';
@@ -10,7 +15,7 @@ import { ScreenTitle, SectionTitle, SettingsButton } from '@/components/screen-t
 import { listGoals, type GoalWithSaved } from '@/db/goals-repo';
 import { listInvestments, portfolioTotals, type InvestmentView } from '@/db/investments-repo';
 import { getNetWorth } from '@/db/net-worth-repo';
-import { useQuery } from '@/db/store';
+
 import { cumulativeByMonth } from '@/domain/charts';
 import { formatRate, KIND_INFO } from '@/domain/investments';
 import { goalProgress } from '@/domain/planning';
@@ -27,6 +32,8 @@ export default function SavingsScreen() {
 
   const { data: worth } = useQuery(`networth:${toISODate(new Date())}`, getNetWorth);
   const { data: monthly } = useQuery('savings:monthly', listMonthlySavings);
+  const { data: pots } = useQuery(`pots:${toISODate(new Date())}`, (db) => listPots(db));
+  const { data: unassigned } = useQuery('pots:unassigned', unassignedSavings);
   const portfolio = portfolioTotals(investments ?? []);
   const gain = portfolio.value - portfolio.invested;
 
@@ -80,6 +87,9 @@ export default function SavingsScreen() {
             )}
           </Card>
         )}
+
+        {/* Where it's kept */}
+        {pots && unassigned && <PotsSection pots={pots} unassigned={unassigned.total} currency={currency} />}
 
         {/* Growth */}
         {monthly && monthly.length > 0 && (
@@ -316,4 +326,68 @@ function chartMonths(firstMonth: string) {
   const [y, m] = firstMonth.split('-').map(Number);
   const since = (now.getFullYear() - y) * 12 + (now.getMonth() + 1 - m);
   return Math.min(12, Math.max(2, since + 2));
+}
+
+function PotsSection({ pots, unassigned, currency }: { pots: PotView[]; unassigned: number; currency: string }) {
+  const db = useSQLiteContext();
+  const colors = usePalette();
+  const [assigning, setAssigning] = useState(false);
+  return (
+    <View className="gap-3">
+      <SectionTitle title="Where it’s kept" right={<AddLink label="New pot" onPress={() => router.push('/pot-edit')} />} />
+      {pots.length === 0 ? (
+        <EmptyCard
+          icon="savings"
+          title="Where is your saved money?"
+          text="Add pots like “SBI savings”, “Cash at home” or “Slice” to see how much is in each — with interest if it earns any."
+          action="Add a pot"
+          onPress={() => router.push('/pot-edit')}
+        />
+      ) : (
+        <Card className="mx-5 overflow-hidden">
+          {pots.map((p, i) => (
+            <Pressable
+              key={p.id}
+              onPress={() => router.push({ pathname: '/pot', params: { id: String(p.id) } })}
+              className={`flex-row items-center gap-3 px-4 py-3.5 active:bg-neutral-50 dark:active:bg-neutral-800 ${i ? 'border-t border-neutral-100 dark:border-neutral-800' : ''}`}>
+              <View className="h-11 w-11 items-center justify-center rounded-2xl bg-saving/10">
+                <Text className="text-xl">{p.emoji}</Text>
+              </View>
+              <View className="flex-1">
+                <Text className="text-base font-semibold text-ink" numberOfLines={1}>
+                  {p.name}
+                </Text>
+                <Text className="text-xs text-muted">
+                  {p.rate_bp > 0 ? `Earning ${formatRate(p.rate_bp)} · +${formatMoney(p.summary.interest, currency)} interest` : 'No interest'}
+                </Text>
+              </View>
+              <Text className="text-base font-bold tabular-nums text-ink">{formatMoney(p.summary.balance, currency)}</Text>
+            </Pressable>
+          ))}
+        </Card>
+      )}
+      {unassigned > 0 && pots.length > 0 && (
+        <Pressable
+          onPress={() => setAssigning(true)}
+          className="mx-5 flex-row items-center gap-3 rounded-2xl border border-dashed border-neutral-300 p-4 active:opacity-70 dark:border-neutral-700">
+          <Icon name="move_down" size={22} color={colors.brand} />
+          <Text className="flex-1 text-sm text-muted">
+            {formatMoney(unassigned, currency)} of savings isn’t in a pot yet
+          </Text>
+          <Text className="text-sm font-semibold text-brand">Assign</Text>
+        </Pressable>
+      )}
+      <ChoiceSheet
+        visible={assigning}
+        title={`Put ${formatMoney(unassigned, currency)} into…`}
+        options={pots.map((p) => ({ value: p.id, label: `${p.emoji} ${p.name}` }))}
+        value={-1}
+        onSelect={async (id) => {
+          await assignUnassigned(db, id);
+          notifyDataChanged();
+        }}
+        onClose={() => setAssigning(false)}
+      />
+    </View>
+  );
 }

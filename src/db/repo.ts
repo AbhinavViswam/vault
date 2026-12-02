@@ -59,13 +59,14 @@ export function getTransaction(db: SQLiteDatabase, id: number) {
 
 export async function createTransaction(db: SQLiteDatabase, input: TransactionInput) {
   const res = await db.runAsync(
-    'INSERT INTO transactions (type, category_id, amount, note, date, goal_id) VALUES (?, ?, ?, ?, ?, ?)',
+    'INSERT INTO transactions (type, category_id, amount, note, date, goal_id, pot_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
     input.type,
     input.category_id,
     input.amount,
     input.note,
     input.date,
-    input.type === 'saving' ? (input.goal_id ?? null) : null
+    input.type === 'saving' ? (input.goal_id ?? null) : null,
+    input.type === 'saving' ? (input.pot_id ?? null) : null
   );
   return res.lastInsertRowId;
 }
@@ -74,6 +75,7 @@ export async function updateTransaction(db: SQLiteDatabase, id: number, input: T
   await db.runAsync(
     `UPDATE transactions
      SET type = ?, category_id = ?, amount = ?, note = ?, date = ?, goal_id = ?,
+         pot_id = CASE WHEN ? = 'saving' THEN COALESCE(?, CASE WHEN ? THEN NULL ELSE pot_id END) ELSE NULL END,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      WHERE id = ?`,
     input.type,
@@ -82,6 +84,10 @@ export async function updateTransaction(db: SQLiteDatabase, id: number, input: T
     input.note,
     input.date,
     input.type === 'saving' ? (input.goal_id ?? null) : null,
+    input.type,
+    input.pot_id ?? null,
+    // pot_id: null clears it; undefined keeps what's there.
+    input.pot_id === null ? 1 : 0,
     id
   );
 }

@@ -6,6 +6,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { listBillOccurrences } from '@/db/bills-repo';
 import { listGoals, type GoalWithSaved } from '@/db/goals-repo';
+import { reapplySetupBalance } from '@/db/net-worth-repo';
 import { getLatestPlan, getPaydayDay, getPlanForCycle, savePaydayPlan } from '@/db/plan-repo';
 import { listCategories } from '@/db/repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
@@ -132,6 +133,7 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
     if (!salaryCat) return setError('No income category found.');
     setSaving(true);
     try {
+      const now = new Date();
       await savePaydayPlan(db, {
         cycle,
         income,
@@ -139,8 +141,10 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
         salaryCategoryId: salaryCat.id,
         savingsCategoryId: moveAside ? (savingsCatId ?? null) : null,
         goalId: moveAside ? goalId : null,
-        receivedOn: toISODate(new Date()),
+        receivedOn: toISODate(now),
       });
+      // If this is the salary that was already in the bank balance typed during setup, don't count it twice.
+      await reapplySetupBalance(db, income, cycle, cycleFor(now, loaded.paydayDay).start);
       notifyDataChanged();
       done();
     } catch (e) {

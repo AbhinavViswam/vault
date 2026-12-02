@@ -13,6 +13,7 @@ import { toISODate } from '@/lib/dates';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
+import { PotPicker } from '@/components/pot-picker';
 
 /** Quick "+ Add savings" to a goal: records a Savings transaction linked to it. */
 export default function GoalAddScreen() {
@@ -26,6 +27,7 @@ export default function GoalAddScreen() {
   const [amountText, setAmountText] = useState('');
   const [catId, setCatId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [potId, setPotId] = useState<number | null>(null);
 
   if (!goal || !cats) return null;
   const today = toISODate(new Date());
@@ -42,6 +44,7 @@ export default function GoalAddScreen() {
       note: goal!.name,
       date: today,
       goal_id: goal!.id,
+      pot_id: potId,
     });
     notifyDataChanged();
     router.back();
@@ -94,6 +97,8 @@ export default function GoalAddScreen() {
             ))}
           </View>
         </View>
+
+        <PotPicker value={potId} onChange={setPotId} />
 
         {error && <Text className="text-sm text-expense">{error}</Text>}
 

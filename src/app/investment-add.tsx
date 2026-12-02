@@ -2,7 +2,7 @@ import { Host, TextInput } from '@expo/ui';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, Text } from 'react-native';
 
 import { addTopUp, getInvestment, setCurrentValue } from '@/db/investments-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
@@ -12,8 +12,8 @@ import { toISODate } from '@/lib/dates';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
-import { Card } from '@/components/card';
-import { ToggleRow } from '@/components/list';
+import { FundingPicker } from '@/components/funding-picker';
+import type { Funding } from '@/db/investments-repo';
 
 /** "+ Add money" to an investment, or "Update current value" for market-linked ones. */
 export default function InvestmentAddScreen() {
@@ -25,7 +25,7 @@ export default function InvestmentAddScreen() {
   const { data: inv } = useQuery(`investment:${id}`, (d) => getInvestment(d, Number(id)));
 
   const [amountText, setAmountText] = useState('');
-  const [fromSavings, setFromSavings] = useState(true);
+  const [funding, setFunding] = useState<Funding>('month');
   const [error, setError] = useState<string | null>(null);
 
   if (!inv) return null;
@@ -36,7 +36,7 @@ export default function InvestmentAddScreen() {
   async function save() {
     if (!amount) return setError(isValue ? 'Enter what it’s worth today.' : 'Enter how much you added.');
     if (isValue) await setCurrentValue(db, inv!.id, amount, today);
-    else await addTopUp(db, inv!, amount, today, fromSavings);
+    else await addTopUp(db, inv!, amount, today, funding);
     notifyDataChanged();
     router.back();
   }
@@ -76,14 +76,7 @@ export default function InvestmentAddScreen() {
           />
         </Host>
 
-        {!isValue && (
-          <View className="gap-1">
-            <Card className="overflow-hidden">
-            <ToggleRow label="Paid from my savings" value={fromSavings} onChange={setFromSavings} />
-          </Card>
-            <Text className="text-xs text-muted">Counts toward this cycle’s savings in your plan.</Text>
-          </View>
-        )}
+        {!isValue && <FundingPicker value={funding} onChange={setFunding} allowNone={false} />}
 
         {error && <Text className="text-sm text-expense">{error}</Text>}
 

@@ -65,6 +65,9 @@ export default function RootLayout() {
           <Stack.Screen name="investment-add" options={{ presentation: 'modal', title: 'Add money' }} />
           <Stack.Screen name="week" options={{ title: 'Weekly review' }} />
           <Stack.Screen name="app-lock" options={{ presentation: 'modal', title: 'App lock' }} />
+          <Stack.Screen name="pot" options={{ title: 'Savings pot' }} />
+          <Stack.Screen name="pot-edit" options={{ presentation: 'modal', title: 'Savings pot' }} />
+          <Stack.Screen name="pot-move" options={{ presentation: 'modal', title: 'Savings pot' }} />
           <Stack.Screen name="balance" options={{ presentation: 'modal', title: 'Money in hand' }} />
           <Stack.Screen name="settings" options={{ title: 'Settings' }} />
           <Stack.Screen name="onboarding" options={{ headerShown: false, gestureEnabled: false }} />

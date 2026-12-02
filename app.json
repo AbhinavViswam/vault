@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vault",
     "slug": "Vault",
-    "version": "1.0.0",
+    "version": "1.2.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "vault",
@@ -15,7 +15,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.vault.moneymanager"
+      "package": "com.vault.moneymanager",
+      "versionCode": 3
     },
     "plugins": [
       "expo-router",
@@ -35,7 +36,18 @@
       "expo-sharing",
       "@react-native-google-signin/google-signin",
       "expo-notifications",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "useLegacyPackaging": true
+          }
+        }
+      ],
+      "expo-background-task"
     ],
     "experiments": {
       "typedRoutes": true,

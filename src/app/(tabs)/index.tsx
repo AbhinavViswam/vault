@@ -61,7 +61,7 @@ export default function TodayScreen() {
   async function enableReminder() {
     const ok = await setCheckinReminder(db, true);
     if (!ok) {
-      Alert.alert('Notifications are off', 'Allow notifications for Vault in Android settings to get the nightly check-in.');
+      Alert.alert('Notifications are off', 'Allow notifications for Vault in Android settings to get your daily reminders.');
     }
     notifyDataChanged();
   }
@@ -228,7 +228,7 @@ export default function TodayScreen() {
             onPress={enableReminder}
             className="mx-5 flex-row items-center gap-3 rounded-2xl border border-dashed border-neutral-300 p-4 active:opacity-70 dark:border-neutral-700">
             <Icon name="notifications_active" size={22} color={colors.brand} />
-            <Text className="flex-1 text-sm text-muted">Remind me to check in every night at {formatTime(reminder.time)}</Text>
+            <Text className="flex-1 text-sm text-muted">Get your morning budget, a log reminder at {formatTime(reminder.time)} and a streak saver</Text>
             <Text className="text-sm font-semibold text-brand">Turn on</Text>
           </Pressable>
         )}

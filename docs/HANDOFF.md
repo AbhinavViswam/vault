@@ -1,0 +1,228 @@
+# Vault — Handoff Guide (read this first)
+
+> For any developer or AI assistant (Claude, Antigravity/Gemini, Cursor, Copilot…) picking up this
+> project. It describes **what is built, how it works, the rules that keep the money maths
+> correct, how to build/run, and what's next**. Last updated: 2026-12-02 (app version 1.2.0,
+> database schema v8).
+
+---
+
+## 1. What Vault is
+
+An **offline-first, private money planner for Android** (India-first, ₹ default), free, no
+servers, no bank linking, no SMS reading. Core idea: *the first 5 minutes after salary lands
+decide your month* — on payday split salary into **Needs / Wants / Savings** (50/30/20
+default), move savings aside first, then live on a **daily budget**.
+
+- Platform: **Android only**. Package `com.vault.moneymanager`. No Apple/iOS work.
+- Data: SQLite on the phone. Backup: user's own **Google Drive** hidden app-data folder + manual JSON file.
+- Owner's preferences: keep it **free**; **ask the owner (with options) before big changes**;
+  **tell the owner before installing/testing on their phone** — don't install without a go-ahead.
+
+## 2. Stack
+
+| | |
+|---|---|
+| Framework | Expo SDK 58, React Native 0.88, React 19.3, TypeScript 6, **React Compiler on** |
+| Routing | Expo Router (file-based, `src/app/`, typed routes) — `NativeTabs` for the 5 tabs |
+| Styling | **NativeWind v5 (rc) + Tailwind v4** (`src/global.css` `@theme`), plus `@expo/ui` native controls |
+| DB | `expo-sqlite` (WAL), migrations via `PRAGMA user_version` in `src/db/schema.ts` |
+| Charts | `react-native-svg` (hand-written in `src/components/charts.tsx`) |
+| Animation | `react-native-reanimated` 4 |
+| Icons | `expo-symbols` → Material Symbols on Android (`src/components/icon.tsx`) |
+| Auth/Sync | `@react-native-google-signin/google-signin` + Drive REST (`drive.appdata` scope) |
+| Notifications | `expo-notifications` (local only) + `expo-background-task`/`expo-task-manager` |
+| Security | `expo-local-authentication`, `expo-secure-store`, `expo-crypto` |
+| Tests | Jest (`jest-expo`), pure logic in `src/domain/*.test.ts` — `npm test` |
+
+Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — required by NativeWind v5. Keep it.
+
+## 3. Features (all built)
+
+| Area | What it does | Main files |
+|---|---|---|
+| **Onboarding (6 steps)** | Welcome (+ *Restore from Google Drive*) → currency & payday → money you have now (bank+wallet) → existing savings pots & FDs → reminders + PIN/fingerprint → plan this month's salary | `app/onboarding.tsx` |
+| **Payday plan** | Salary in → Needs/Wants/Savings split (sliders, presets), records salary income + moves savings aside (optionally into a goal) | `app/payday.tsx`, `db/plan-repo.ts`, `domain/budget.ts` |
+| **Budget cycle** | Runs payday → day before next payday (`paydayDay` setting), not calendar month | `domain/budget.ts`, `hooks/use-cycle.ts` |
+| **Today** | Greeting, "left to spend today" bar, Needs/Wants/Saved tiles, 7D/30D daily spend chart, coach insight, nightly check-in, bills due, today's activity, floating **+** | `app/(tabs)/index.tsx`, `hooks/use-today.ts` |
+| **Quick log** | Form sheet: Spend/Income/Savings, type `tea 30`, category chips, pot choice for savings | `app/quick-log.tsx`, `domain/quick-parse.ts` |
+| **Plan tab** | Cycle switcher, Needs/Wants/Savings donut, totals, bills, weekly review, spending by category | `app/(tabs)/plan.tsx` |
+| **Savings tab** | **Total money** card (In hand / Savings / Invested), **Where it's kept** (savings pots), savings-over-time chart, goals, investments | `app/(tabs)/goals.tsx` |
+| **Total money** | In hand + Savings + Investments; "Money in hand" screen sets the opening balance from a real bank balance | `domain/net-worth.ts`, `db/net-worth-repo.ts`, `app/balance.tsx` |
+| **Savings pots** | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to In hand, not income) / Move between pots / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
+| **Goals** | Target, optional date, "₹X/month to make it", add savings to goal | `app/goal*.tsx`, `db/goals-repo.ts` |
+| **Investments** | FD/RD/PPF/savings a/c/MF/SIP/gold/other; compound interest (daily…yearly/simple), maturity value, top-ups, manual market value, renew/close; "Where did the money come from?" (already invested / this month's money / a pot) | `domain/investments.ts`, `db/investments-repo.ts`, `app/investment*.tsx` |
+| **Bills** | Monthly bills, due-day checklist, mark paid → expense; reserved out of daily budget | `app/bill*.tsx`, `db/bills-repo.ts` |
+| **Streak & check-in** | Day counts if anything logged or checked in; calendar | `domain/streak.ts`, `app/streak.tsx` |
+| **Weekly review** | Week income/spent/net, days on budget | `app/week.tsx` |
+| **Coach** | Offline insight engine — chips + typed questions answered from SQL (no LLM) | `domain/insights.ts`, `coach/snapshot.ts`, `app/(tabs)/coach.tsx` |
+| **Celebrations** | Confetti card once per milestone (goal reached, FD matured, 7/30/100/365-day streak) | `domain/milestones.ts`, `components/celebration.tsx` |
+| **Smart notifications** | 4 groups — Daily habits, Spending alerts, Good news, Payday & money; **max 3/day** (bills/maturity due today always), fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
+| **App lock** | 4-digit PIN (hashed in SecureStore), fingerprint, lock delay; Forgot PIN → phone screen lock → new PIN, or erase (backs up to Drive first) | `security/*`, `components/lock-screen.tsx`, `components/pin-pad.tsx`, `app/app-lock.tsx` |
+| **Google Drive sync** | Connect, auto-upload ~15 s after edits & on background, conflict protection, restore | `sync/*`, settings |
+| **Backup file** | Export/restore `.json` | `backup/backup.ts` |
+| **Look & feel** | Clean minimal, violet accent, light + dark (auto), white cards, Material icons, splash with wordmark | see §7 |
+
+## 4. Money model — RULES THAT MUST STAY TRUE
+
+All money is **integer minor units (paise)**. Rates are **basis points** (7.25% = 725).
+Transaction `type` ∈ `income | expense | saving`; amounts always positive.
+
+**Total money** (`domain/net-worth.ts` — unit-tested, see `net-worth.test.ts`):
+
+```
+In hand     = opening balance + income − expense − saving
+              + pot withdrawals
+              + principal of closed investments not paid from savings
+Savings     = saving − (savings locked inside active/renewed investments)
+              − pot withdrawals + pot extra (interest + "correct balance" differences)
+Investments = today's value of active investments
+Total       = In hand + Savings + Investments
+```
+
+Invariants (each has a test — keep them green):
+1. **Nothing is counted twice.** Moving money between places must never change Total.
+2. Pot **withdraw** = money back to In hand; it is **not income**.
+3. Pot **transfer** changes nothing in totals. Assigning savings to a pot changes nothing.
+4. Pot **correct balance** (`set`) only changes Savings, by the difference.
+5. Investment funding: *already invested* → nothing else changes; *this month's money* → a
+   `saving` transaction locked in the investment; *from a pot* → a pot `withdraw` **plus** a locked
+   `saving` (linked via `investments.funding_move_id` / `investment_topups.funding_move_id`, kept in
+   sync on edit, removed with the top-up).
+6. Renewing an FD rolls its whole value into the new one (`renewed = 1`, no interest income).
+   RD/SIP renewals pay out and start fresh.
+7. Closing an investment records the gain as `Interest` income; its principal returns to In hand
+   (or Savings if it was paid from savings).
+8. **Setup balance:** the bank balance typed in onboarding already contains this cycle's salary.
+   When that cycle's salary plan is saved, `reapplySetupBalance()` makes In hand = typed − moved aside.
+9. Pot balance: latest `set` anchors; later flows add; same-day order = entry order (`created_at`);
+   optional interest compounds per flow from its date (`domain/pots.ts`).
+10. Daily budget counts all expenses (even if paid with withdrawn pot money). Goals track what was
+    saved *for* something; pots track *where* money is — independent.
+
+## 5. Data model (SQLite, schema **v8**) — `src/db/schema.ts`, types in `src/db/types.ts`
+
+| Table | Notes |
+|---|---|
+| `categories` | name, type, `bucket` (needs/wants/savings/null), archived |
+| `transactions` | type, category_id, amount, note, date `YYYY-MM-DD`, `goal_id`, `pot_id` |
+| `settings` | key/value. Prefixes **`sync.`** and **`device.`** are per-phone and are **never** backed up/restored |
+| `budget_plans` | cycle_start/end, income, needs/wants/savings %, income_tx_id, savings_tx_id |
+| `checkins` | date, on_budget |
+| `bills`, `bill_payments` | monthly bills and paid occurrences (payment = expense tx) |
+| `goals` | name, emoji, target, target_date |
+| `investments` | kind, amount, rate_bp, compounding, start/maturity, current_value/value_date, status, saving_tx_id, payout_tx_id, closed_at, `renewed`, `funding_move_id` |
+| `investment_topups` | investment_id, date, amount, transaction_id, `funding_move_id` |
+| `pots` | name, emoji, rate_bp, compounding, archived |
+| `pot_moves` | kind `withdraw|transfer|set`, pot_id, to_pot_id, amount, date, note |
+
+**Adding a table/column:** add `if (version === N)` migration + bump `SCHEMA_VERSION`; update
+`types.ts`; update **`backup/backup.ts`** (create, assert, restore INSERT column lists, delete
+order, fingerprint); add tests. Never edit an old migration.
+
+Important settings keys: `currency`, `paydayDay`, `onboarded`, `opening_balance`,
+`reminder.checkin|checkinTime|bills|weekly|spending` (= habits/time/money/good/spending groups),
+`celebrated`, `dailyBudget` (fixed daily budget, 0 = automatic). Device-only: `device.notify.*`, `device.setupBalance`, `sync.*`.
+App-lock config lives in SecureStore key `vault.applock` (not in the DB).
+
+## 6. Code layout
+
+```
+index.ts                 entry: defines the background task, then expo-router/entry
+src/app/                 screens (Expo Router). (tabs)/ = Today·Plan·Savings·Coach·Activity
+src/domain/              PURE logic + tests (budget, net-worth, pots, investments, notify-plan,
+                         insights, milestones, streak, pin, charts, quick-parse, planning)
+src/db/                  repos per feature, schema/migrations, store.ts (change bus + useQuery)
+src/components/          UI kit: card, button (AppButton), list (ListSection/NavRow/ToggleRow/
+                         ChoiceSheet), chip, icon, charts, fab, celebration, lock-screen, pin-pad,
+                         pot-picker, funding-picker, brand-splash, security-section…
+src/notifications/       reminders.ts (planner → scheduler, instant alerts), background.ts
+src/security/            app-lock.ts, erase.ts
+src/sync/                Google sign-in, Drive file API, sync manager
+src/backup/              JSON backup create/validate/restore
+src/coach/snapshot.ts    loads everything the coach & notifications need
+src/lib/                 money formatting (formatMoney/formatCompact/parseMoney), dates, palette
+docs/                    HANDOFF.md (this), PLAN.md (roadmap), google-drive-setup.md
+```
+
+Data flow: write via a repo → call `notifyDataChanged()` → every `useQuery(key, fn)` re-runs.
+`SyncManager` (root layout) also listens: auto-uploads to Drive, sends instant alerts, re-plans notifications.
+
+## 7. Design system
+
+- Style: clean & minimal. Canvas `#f6f6f9` (dark `#0c0b11`), white cards (`Card`, dark `#17161e`
+  + thin border), soft shadow in light mode only.
+- Accent **violet** `#7c3aed` (dark text/links `#8b5cf6`/`#a78bfa`; filled buttons always `#7c3aed`).
+- Semantic: income green, expense rose, saving blue, Needs amber `#d97706`, Wants pink `#db2777`, streak orange.
+- Tokens adapt automatically in dark mode via `@media (prefers-color-scheme: dark)` in `global.css`;
+  raw values for non-className places in `src/lib/palette.ts` (keep both in sync).
+- Icons: Material Symbols for UI/categories; **emoji only for user-chosen things** (goals, pots, investments).
+- Numbers: compact (₹1.2L, ₹25.8K) on cards/charts, full on detail screens.
+- Add flow: floating **+** → quick-log sheet. Charts: daily bars, N/W/S donut, savings line, category bars.
+- App icon: white **V-shaped shield with a keyhole** on violet gradient. Regenerate all icon/splash
+  PNGs with `scripts/icon/` (see its README); then rebuild the native app.
+
+## 8. Build, run & release
+
+Owner's phone: Xiaomi (MIUI, Redmi Note 10, arm64). PC: Windows.
+
+```bash
+npm install
+npx tsc --noEmit && npx expo lint && npm test     # must all pass before calling anything done
+
+# Dev (fast iteration): install the dev build once, then use Metro
+cd android && ./gradlew installDebug -PreactNativeArchitectures=arm64-v8a   # after native changes
+npx expo start --dev-client --port 8082
+adb reverse tcp:8082 tcp:8082
+adb shell am start -a android.intent.action.VIEW -d "exp+vault://expo-development-client/?url=http%3A%2F%2Flocalhost%3A8082"
+
+# Release APK (standalone, ~28 MB, all real phones)
+npx expo prebuild --platform android --no-install
+cd android && ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,arm64-v8a
+# → android/app/build/outputs/apk/release/app-release.apk  (copy to ../release/Vault-<version>.apk)
+```
+
+- Bump `version` + `android.versionCode` in `app.json` for each release.
+- R8 minify + resource shrinking + compressed native libs are on (`expo-build-properties` in `app.json`).
+- `android/` is generated (CNG) — never hand-edit; configure via `app.json`/config plugins.
+- Signing: release currently uses the **debug keystore** `android/app/debug.keystore`
+  (SHA-1 `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`). For Google Play, create an
+  own keystore and add its SHA-1 as another Android OAuth client.
+- Gotchas on this machine/phone:
+  - MIUI blocks `adb input` taps — verify with `adb exec-out screencap -p > shot.png` + deep links (`vault://settings`, `vault://pot?id=1` …).
+  - MIUI asks to allow each USB install ("Install canceled by user" = not tapped in time).
+  - Metro's file watcher on Windows misses edits → restart Metro with `--clear`.
+  - After `expo run:android`/reinstall, re-run `adb reverse tcp:8082 tcp:8082`.
+  - An old Metro on 8081 serves stale/unstyled bundles — use 8082.
+  - Xiaomi needs **Autostart** allowed for background notification refresh (Settings shows a hint row).
+
+## 9. Google Cloud / Drive
+
+Project with Drive API, OAuth consent screen in **Testing** (owner is a test user), scope
+`drive.appdata`. Two OAuth clients: **Android** (package + SHA-1 above) and **Web** (its client ID
+is `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` in `.env.local`, git-ignored; template `.env.example`).
+Client IDs are public identifiers; **never** commit/print the client secret. Details:
+`docs/google-drive-setup.md`.
+
+## 10. Status & next steps
+
+Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync.
+Built in code, **needs on-phone verification**: smart notifications, savings pots, 6-step
+onboarding, funding picker, bug fixes from 2026-12-02 (tests cover the maths).
+
+Ideas not started (ask the owner before building):
+- Coach v2: optional on-device LLM (llama.rn) for free-form chat — numbers still from SQL.
+- CSV export; own release keystore + Play Store listing.
+- Delete-investment fully undoing its funding (like top-ups do now).
+- Payday "move aside" choosing a pot directly; pot withdrawals reducing goal progress (owner decision).
+- Multi-device merge (UUIDs + per-row merge) — only if two phones are used together.
+
+## 11. How to work on this project
+
+1. Read this file, then `docs/PLAN.md` for product intent.
+2. Put money logic in `src/domain/` as pure functions **with tests**; screens stay thin.
+3. Every schema change = new migration + backup update (§5).
+4. Run `npx tsc --noEmit`, `npx expo lint`, `npm test` before saying "done".
+5. Ask the owner (with options) before adding features or changing behaviour; tell them before
+   installing on their phone.
+6. Update **this file** (and the status table in `docs/PLAN.md`) when you add or change something.

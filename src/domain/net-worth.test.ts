@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@jest/globals';
 
 import { netWorth, openingFor } from './net-worth';
+import { potExtra, potSummary, type PotFlow } from './pots';
 
 const K = 100_000; // ₹1,000 in paise
 
@@ -66,4 +67,65 @@ describe('netWorth', () => {
 it('sets the opening balance from a real bank balance', () => {
   const n = netWorth({ opening: 0, totals: { income: 20 * K, expense: 3 * K, saving: 5 * K }, investments: [] });
   expect(openingFor(50 * K, n.inHandFromLogs)).toBe(38 * K);
+});
+
+it('pot withdrawals move money back to hand; pot interest adds to savings', () => {
+  const n = netWorth({
+    opening: 0,
+    totals: { income: 20 * K, expense: 0, saving: 10 * K },
+    investments: [],
+    pots: { withdrawals: 3 * K, extra: 50_000 },
+  });
+  expect(n).toMatchObject({ inHand: 13 * K, savings: 7.5 * K, total: 20.5 * K });
+});
+
+describe('no double counting (real scenarios)', () => {
+  const potBalanceExtra = (flows: PotFlow[]) => {
+    const s = potSummary({ rate_bp: 0, compounding: 'monthly' }, flows, '2026-12-02');
+    return { balance: s.balance, extra: potExtra(s, flows, '2026-12-02') };
+  };
+
+  it('setup: bank ₹25k (salary included), pot ₹12k, old FD ₹18k, then plan salary with ₹5k aside', () => {
+    const pot = potBalanceExtra([{ kind: 'set', date: '2026-12-02', amount: 12 * K }]);
+    const totals = { income: 25 * K, expense: 0, saving: 5 * K }; // salary + moved aside
+    const fd = { status: 'active' as const, renewed: false, invested: 18 * K, fromSavings: 0, value: 18 * K };
+    const before = netWorth({ opening: 0, totals, investments: [fd], pots: { withdrawals: 0, extra: pot.extra } });
+    // reapplySetupBalance: In hand = typed balance − moved aside
+    const opening = openingFor(25 * K - 5 * K, before.inHandFromLogs);
+    const n = netWorth({ opening, totals, investments: [fd], pots: { withdrawals: 0, extra: pot.extra } });
+    expect(n).toMatchObject({ inHand: 20 * K, savings: 17 * K, investments: 18 * K });
+    // Real money: ₹25k in bank + ₹12k pot + ₹18k FD.
+    expect(n.total).toBe(55 * K);
+  });
+
+  it('opening an FD with money from a pot moves it, nothing more', () => {
+    // Pot had ₹12k; ₹10k FD funded from it = pot withdraw + saving locked in the FD.
+    const pot = potBalanceExtra([
+      { kind: 'set', date: '2026-12-01', amount: 12 * K },
+      { kind: 'withdraw', date: '2026-12-02', amount: 10 * K },
+    ]);
+    expect(pot.balance).toBe(2 * K);
+    const n = netWorth({
+      opening: 0,
+      totals: { income: 0, expense: 0, saving: 10 * K },
+      investments: [{ status: 'active', renewed: false, invested: 10 * K, fromSavings: 10 * K, value: 10 * K }],
+      pots: { withdrawals: 10 * K, extra: pot.extra },
+    });
+    expect(n).toMatchObject({ inHand: 0, savings: 2 * K, investments: 10 * K, total: 12 * K });
+  });
+
+  it('moving money between pots or assigning savings to a pot changes nothing', () => {
+    const a = potBalanceExtra([
+      { kind: 'deposit', date: '2026-12-01', amount: 5 * K },
+      { kind: 'transfer-out', date: '2026-12-02', amount: 2 * K },
+    ]);
+    const b = potBalanceExtra([{ kind: 'transfer-in', date: '2026-12-02', amount: 2 * K }]);
+    const n = netWorth({
+      opening: 0,
+      totals: { income: 20 * K, expense: 0, saving: 5 * K },
+      investments: [],
+      pots: { withdrawals: 0, extra: a.extra + b.extra },
+    });
+    expect(n).toMatchObject({ inHand: 15 * K, savings: 5 * K, total: 20 * K });
+  });
 });

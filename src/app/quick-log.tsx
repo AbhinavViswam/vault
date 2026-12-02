@@ -16,6 +16,7 @@ import { toISODate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { TYPE_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
+import { PotPicker } from '@/components/pot-picker';
 
 const TYPES: { type: TxType; label: string; placeholder: string }[] = [
   { type: 'expense', label: 'Spend', placeholder: 'tea 30' },
@@ -31,6 +32,7 @@ export default function QuickLogScreen() {
   const inputRef = useRef<TextInputRef>(null);
 
   const [type, setType] = useState<TxType>('expense');
+  const [potId, setPotId] = useState<number | null>(null);
   const { data: spendCats } = useQuery('categories:byUse', listExpenseCategoriesByUse);
   const { data: incomeCats } = useQuery('categories:income', (d) => listCategories(d, 'income'));
   const { data: savingCats } = useQuery('categories:saving', (d) => listCategories(d, 'saving'));
@@ -58,6 +60,7 @@ export default function QuickLogScreen() {
       amount: parsed.amount,
       note: parsed.note,
       date: toISODate(new Date()),
+      pot_id: type === 'saving' ? potId : null,
     });
     notifyDataChanged();
     if (addAnother) {
@@ -158,6 +161,8 @@ export default function QuickLogScreen() {
           );
         })}
       </View>
+
+      {type === 'saving' && <PotPicker value={potId} onChange={setPotId} />}
 
       {saved && <Text className="text-sm font-medium text-income">✓ {saved}</Text>}
 

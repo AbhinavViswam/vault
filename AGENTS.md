@@ -1,3 +1,21 @@
+# Vault — instructions for AI assistants
+
+**Start by reading [`docs/HANDOFF.md`](docs/HANDOFF.md)** — what's built, the money-calculation
+rules, data model, build/run/release steps, and what's next. Product intent: [`docs/PLAN.md`](docs/PLAN.md).
+
+Project rules (in addition to the Expo rules below):
+- Android-only, free, offline-first money app (Expo SDK 58). Package `com.vault.moneymanager`.
+- Money = integer paise; rates = basis points. Money logic lives in `src/domain/` as pure,
+  unit-tested functions. **Never count money twice** — keep the invariants in HANDOFF §4 and their tests green.
+- Every DB change = new migration in `src/db/schema.ts` + update `src/backup/backup.ts` (HANDOFF §5).
+- Before saying "done": `npx tsc --noEmit`, `npx expo lint`, `npm test` all pass.
+- Ask the owner (give options) before adding features or changing behaviour, and tell them before
+  installing/testing on their phone.
+- Keep `docs/HANDOFF.md` up to date when you change something.
+- Never commit `.env.local` or any secret; the Google OAuth client **secret** is never used or stored.
+
+---
+
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data

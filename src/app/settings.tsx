@@ -3,7 +3,7 @@ import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useState } from 'react';
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
-import { Alert, ScrollView, View } from 'react-native';
+import { Alert, Linking, Platform, ScrollView, View } from 'react-native';
 
 import { ChoiceSheet, InfoRow, ListSection, NavRow, ToggleRow } from '@/components/list';
 import { SecuritySection } from '@/components/security-section';
@@ -23,6 +23,7 @@ import {
   parseTime,
   setCheckinReminder,
   setReminderFlag,
+  type ReminderFlag,
 } from '@/notifications/reminders';
 import {
   connectGoogleDrive,
@@ -42,6 +43,9 @@ function formatWhen(iso: string | null) {
   return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+/** Phone makers that block background work unless the user allows Autostart. */
+const AUTOSTART_BRANDS = /xiaomi|redmi|poco|oppo|vivo|realme|oneplus|huawei|honor/i;
+
 export default function SettingsScreen() {
   const db = useSQLiteContext();
   const currency = useCurrency();
@@ -52,7 +56,7 @@ export default function SettingsScreen() {
   const [pickingTime, setPickingTime] = useState(false);
   const [choosing, setChoosing] = useState<'currency' | 'payday' | null>(null);
 
-  async function onToggleFlag(key: 'bills' | 'weekly', enabled: boolean) {
+  async function onToggleFlag(key: ReminderFlag, enabled: boolean) {
     const ok = await setReminderFlag(db, key, enabled);
     if (!ok) {
       Alert.alert('Notifications are off', 'Allow notifications for Vault in Android settings.');
@@ -65,7 +69,7 @@ export default function SettingsScreen() {
     if (!ok) {
       Alert.alert(
         'Notifications are off',
-        'Allow notifications for Vault in Android settings to get the nightly check-in.'
+        'Allow notifications for Vault in Android settings to get your daily reminders.'
       );
     }
     notifyDataChanged();
@@ -247,35 +251,65 @@ export default function SettingsScreen() {
         </ListSection>
 
         <ListSection
-          title="Reminders"
-          footer="Bills remind you 2 days before and on the due date; investments 7 days before they mature.">
+          title="Notifications"
+          footer="Never more than 3 a day — bills and maturities due today always come through. Tap any notification to jump to the right screen.">
           <ToggleRow
-            icon="notifications_active"
-            label="Nightly check-in"
-            detail="Keeps your streak going"
+            icon="wb_sunny"
+            iconColor="#f97316"
+            label="Daily habits"
+            detail="Morning budget, log reminder, streak saver"
             value={reminder?.enabled ?? false}
             onChange={(v) => onToggleReminder(v)}
           />
-          <NavRow
-            icon="alarm"
-            label="Check-in time"
-            value={reminder ? formatTime(reminder.time) : '…'}
-            onPress={() => setPickingTime(true)}
+          {reminder?.enabled && (
+            <NavRow
+              icon="alarm"
+              label="Evening log reminder"
+              value={formatTime(reminder.time)}
+              onPress={() => setPickingTime(true)}
+            />
+          )}
+          <ToggleRow
+            icon="trending_up"
+            iconColor="#e11d48"
+            label="Spending alerts"
+            detail="Over budget, Needs/Wants running out, big spends"
+            value={reminder?.spending ?? true}
+            onChange={(v) => onToggleFlag('spending', v)}
           />
           <ToggleRow
-            icon="event_available"
-            iconColor="#d97706"
-            label="Bill & maturity reminders"
-            value={reminder?.bills ?? true}
-            onChange={(v) => onToggleFlag('bills', v)}
-          />
-          <ToggleRow
-            icon="bar_chart"
-            label="Weekly review"
-            detail="Sundays at 7 pm"
+            icon="celebration"
+            iconColor="#16a34a"
+            label="Good news"
+            detail="Saved yesterday, great weeks, month summary, goals"
             value={reminder?.weekly ?? true}
             onChange={(v) => onToggleFlag('weekly', v)}
           />
+          <ToggleRow
+            icon="payments"
+            iconColor="#d97706"
+            label="Payday & money"
+            detail="Payday, bills, maturities, backups"
+            value={reminder?.bills ?? true}
+            onChange={(v) => onToggleFlag('bills', v)}
+          />
+          {AUTOSTART_BRANDS.test(Platform.OS === 'android' ? `${Platform.constants.Manufacturer} ${Platform.constants.Brand}` : '') && (
+            <NavRow
+              icon="rocket_launch"
+              label="Keep reminders accurate"
+              value="Autostart"
+              onPress={() =>
+                Alert.alert(
+                  'Allow Autostart for Vault',
+                  'Your phone stops apps from running in the background, so Vault can’t refresh your numbers for notifications.\n\nOn the next screen, open Autostart (or Battery saver → No restrictions) and turn it on for Vault.',
+                  [
+                    { text: 'Not now', style: 'cancel' },
+                    { text: 'Open settings', onPress: () => Linking.openSettings() },
+                  ]
+                )
+              }
+            />
+          )}
         </ListSection>
 
         <ListSection title="Google Drive sync" footer={drive}>

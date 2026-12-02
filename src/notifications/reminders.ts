@@ -5,21 +5,47 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { router, type Href } from 'expo-router';
 import { useEffect } from 'react';
 
+import { loadSnapshot } from '@/coach/snapshot';
 import { listBillOccurrences } from '@/db/bills-repo';
+import { getCustomDailyBudget, getSpendOn, listCheckins, listLoggedDates } from '@/db/daily-repo';
+import { listGoals } from '@/db/goals-repo';
 import { listInvestments } from '@/db/investments-repo';
 import { getSetting, setSetting } from '@/db/repo';
+import { KIND_INFO } from '@/domain/investments';
+import {
+  instantAlerts,
+  isoDay,
+  planNotifications,
+  type NotifyGroup,
+  type PlanInput,
+} from '@/domain/notify-plan';
 import { formatMoney } from '@/lib/money';
 
-/** Local notifications only — scheduled on the phone, no push server. */
+/**
+ * Local notifications only — planned on the phone from your own data, no push server.
+ * Re-planned whenever the app opens, data changes, or the background refresh runs.
+ */
 
-const CHANNEL_ID = 'reminders';
-const CHECKIN_ID = 'nightly-checkin';
-const WEEKLY_ID = 'weekly-review';
-const BILL_PREFIX = 'bill-';
-const MATURITY_PREFIX = 'maturity-';
-/** Bill reminders fire at this time of day. */
-const BILL_HOUR = 10;
 export const DEFAULT_CHECKIN_TIME = '21:00';
+
+/** Our scheduled notifications all start with this, so we can replace them safely. */
+const ID_PREFIX = 'v-';
+/** Ids used by older versions of Vault, cleaned up on first run. */
+const LEGACY = ['nightly-checkin', 'weekly-review'];
+const LEGACY_PREFIXES = ['bill-', 'maturity-'];
+
+const CHANNELS: Record<NotifyGroup, { id: string; name: string; importance: AndroidImportance }> = {
+  habits: { id: 'habits', name: 'Daily habits', importance: AndroidImportance.DEFAULT },
+  spending: { id: 'spending', name: 'Spending alerts', importance: AndroidImportance.HIGH },
+  good: { id: 'good-news', name: 'Good news', importance: AndroidImportance.DEFAULT },
+  money: { id: 'money', name: 'Payday & money', importance: AndroidImportance.HIGH },
+};
+
+// Per-phone state (not backed up): what was already sent.
+const SENT_KEY = 'device.notify.sent';
+const ALERTED_KEY = 'device.notify.alerted';
+/** Today's planned notification times, and how many earlier ones already fired. */
+const PLANNED_KEY = 'device.notify.planned';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -30,22 +56,40 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export type ReminderSettings = { enabled: boolean; time: string; bills: boolean; weekly: boolean };
+// ── Settings ──────────────────────────────────────────────────────
+
+export type ReminderSettings = {
+  /** Daily habits (morning budget, log reminder, streak). Stored as the old "nightly check-in" flag. */
+  enabled: boolean;
+  time: string;
+  /** Payday & money (bills, maturities, payday…). Stored as the old "bills" flag. */
+  bills: boolean;
+  /** Good news (weekly recap, month summary, goals). Stored as the old "weekly" flag. */
+  weekly: boolean;
+  spending: boolean;
+};
+
+export type ReminderFlag = 'bills' | 'weekly' | 'spending';
 
 export async function getReminderSettings(db: SQLiteDatabase): Promise<ReminderSettings> {
-  const [enabled, time, bills, weekly] = await Promise.all([
+  const [enabled, time, bills, weekly, spending] = await Promise.all([
     getSetting(db, 'reminder.checkin'),
     getSetting(db, 'reminder.checkinTime'),
     getSetting(db, 'reminder.bills'),
     getSetting(db, 'reminder.weekly'),
+    getSetting(db, 'reminder.spending'),
   ]);
   return {
     enabled: enabled === '1',
     time: time && /^\d{2}:\d{2}$/.test(time) ? time : DEFAULT_CHECKIN_TIME,
-    // Bill and weekly reminders are on by default once notifications are allowed.
     bills: bills !== '0',
     weekly: weekly !== '0',
+    spending: spending !== '0',
   };
+}
+
+function groupsOf(s: ReminderSettings): Record<NotifyGroup, boolean> {
+  return { habits: s.enabled, spending: s.spending, good: s.weekly, money: s.bills };
 }
 
 export function parseTime(time: string) {
@@ -69,56 +113,7 @@ export async function ensurePermission() {
   return (await Notifications.requestPermissionsAsync()).granted;
 }
 
-/** Makes all scheduled notifications match the saved settings and data. Safe to call any time. */
-export async function syncReminders(db: SQLiteDatabase) {
-  const settings = await getReminderSettings(db);
-  const { enabled, time } = settings;
-
-  // Clear everything we own, then schedule what should exist.
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-  await Promise.all(
-    scheduled
-      .filter((n) => [CHECKIN_ID, WEEKLY_ID].includes(n.identifier) || n.identifier.startsWith(BILL_PREFIX) || n.identifier.startsWith(MATURITY_PREFIX))
-      .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {}))
-  );
-  if (!(await Notifications.getPermissionsAsync()).granted) return;
-
-  await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-    name: 'Reminders',
-    importance: AndroidImportance.DEFAULT,
-  });
-
-  if (settings.weekly) {
-    await Notifications.scheduleNotificationAsync({
-      identifier: WEEKLY_ID,
-      content: {
-        title: 'Your week in 30 seconds',
-        body: 'See what came in, what went out and how many days you stayed on budget.',
-        data: { url: '/week' },
-      },
-      // weekday: 1 = Sunday
-      trigger: { type: Notifications.SchedulableTriggerInputTypes.WEEKLY, weekday: 1, hour: 19, minute: 0, channelId: CHANNEL_ID },
-    });
-  }
-
-  if (settings.bills) {
-    await scheduleBillReminders(db);
-    await scheduleMaturityReminders(db);
-  }
-
-  if (!enabled) return;
-  await Notifications.scheduleNotificationAsync({
-    identifier: CHECKIN_ID,
-    content: {
-      title: 'Did you stick to your budget today?',
-      body: 'Log anything you spent and check in — keep your streak going.',
-      data: { url: '/' },
-    },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DAILY, ...parseTime(time), channelId: CHANNEL_ID },
-  });
-}
-
-/** Turns the nightly reminder on/off. Returns false if permission was denied. */
+/** Turns Daily habits on/off (and sets the evening time). Returns false if permission was denied. */
 export async function setCheckinReminder(db: SQLiteDatabase, enabled: boolean, time?: string) {
   if (enabled && !(await ensurePermission())) return false;
   await setSetting(db, 'reminder.checkin', enabled ? '1' : '0');
@@ -127,63 +122,244 @@ export async function setCheckinReminder(db: SQLiteDatabase, enabled: boolean, t
   return true;
 }
 
-/** One-off reminders 2 days before and on the due date for unpaid bills in the next ~6 weeks. */
-async function scheduleBillReminders(db: SQLiteDatabase) {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const horizon = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 42);
-  const currency = (await getSetting(db, 'currency')) ?? 'INR';
-  const occurrences = await listBillOccurrences(db, iso(now), iso(horizon));
-
-  for (const occ of occurrences) {
-    if (occ.paid) continue;
-    const [y, m, d] = occ.dueDate.split('-').map(Number);
-    const amount = formatMoney(occ.bill.amount, currency);
-    const reminders = [
-      { when: new Date(y, m - 1, d - 2, BILL_HOUR), suffix: 'early', body: `${occ.bill.name} (${amount}) is due in 2 days.` },
-      { when: new Date(y, m - 1, d, BILL_HOUR), suffix: 'due', body: `${occ.bill.name} (${amount}) is due today. Mark it paid in Vault.` },
-    ];
-    for (const r of reminders) {
-      if (r.when <= now) continue;
-      await Notifications.scheduleNotificationAsync({
-        identifier: `${BILL_PREFIX}${occ.bill.id}-${occ.dueDate}-${r.suffix}`,
-        content: { title: 'Bill reminder', body: r.body, data: { url: '/' } },
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: r.when, channelId: CHANNEL_ID },
-      });
-    }
-  }
-}
-
-/** 7 days before and on the day an FD/RD (or anything with a maturity date) matures. */
-async function scheduleMaturityReminders(db: SQLiteDatabase) {
-  const now = new Date();
-  const currency = (await getSetting(db, 'currency')) ?? 'INR';
-  for (const inv of await listInvestments(db)) {
-    if (!inv.maturity_date || inv.summary.maturityValue === null) continue;
-    const [y, m, d] = inv.maturity_date.split('-').map(Number);
-    const amount = formatMoney(inv.summary.maturityValue, currency);
-    const reminders = [
-      { when: new Date(y, m - 1, d - 7, BILL_HOUR), suffix: 'week', body: `${inv.name} matures in 7 days — ${amount}. Decide: renew or take the money?` },
-      { when: new Date(y, m - 1, d, BILL_HOUR), suffix: 'day', body: `${inv.name} matures today — ${amount}. Open Vault to renew or close it.` },
-    ];
-    for (const r of reminders) {
-      if (r.when <= now) continue;
-      await Notifications.scheduleNotificationAsync({
-        identifier: `${MATURITY_PREFIX}${inv.id}-${r.suffix}`,
-        content: { title: 'Investment maturing', body: r.body, data: { url: `/investment?id=${inv.id}` } },
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: r.when, channelId: CHANNEL_ID },
-      });
-    }
-  }
-}
-
-/** Turns bill or weekly reminders on/off. Returns false if permission was denied. */
-export async function setReminderFlag(db: SQLiteDatabase, key: 'bills' | 'weekly', enabled: boolean) {
+/** Turns a notification group on/off. Returns false if permission was denied. */
+export async function setReminderFlag(db: SQLiteDatabase, key: ReminderFlag, enabled: boolean) {
   if (enabled && !(await ensurePermission())) return false;
   await setSetting(db, `reminder.${key}`, enabled ? '1' : '0');
   await syncReminders(db);
   return true;
+}
+
+// ── "Already sent" bookkeeping ────────────────────────────────────
+
+async function readJson<T>(db: SQLiteDatabase, key: string, fallback: T): Promise<T> {
+  try {
+    return { ...fallback, ...(JSON.parse((await getSetting(db, key)) ?? '{}') as Partial<T>) };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Instant alerts sent today. */
+async function getInstantToday(db: SQLiteDatabase, today: string) {
+  const v = await readJson(db, SENT_KEY, { date: '', count: 0 });
+  return v.date === today ? v.count : 0;
+}
+
+/** Scheduled notifications that already went off today (they count toward the daily limit). */
+async function firedPlannedToday(db: SQLiteDatabase, today: string) {
+  const v = await readJson(db, PLANNED_KEY, { date: '', times: [] as number[], fired: 0 });
+  if (v.date !== today) return 0;
+  return v.fired + v.times.filter((t) => t <= Date.now()).length;
+}
+
+async function getSentToday(db: SQLiteDatabase, today: string) {
+  return (await getInstantToday(db, today)) + (await firedPlannedToday(db, today));
+}
+
+async function bumpSentToday(db: SQLiteDatabase, today: string, by: number) {
+  await setSetting(db, SENT_KEY, JSON.stringify({ date: today, count: (await getInstantToday(db, today)) + by }));
+}
+
+async function getAlerted(db: SQLiteDatabase) {
+  try {
+    const v = JSON.parse((await getSetting(db, ALERTED_KEY)) ?? '[]');
+    return new Set<string>(Array.isArray(v) ? v : []);
+  } catch {
+    return new Set<string>();
+  }
+}
+
+// ── Gathering the data ────────────────────────────────────────────
+
+function addDays(iso: string, n: number) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return isoDay(new Date(y, m - 1, d + n));
+}
+
+async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): Promise<PlanInput> {
+  const now = new Date();
+  const today = isoDay(now);
+  const yesterday = addDays(today, -1);
+  const currency = (await getSetting(db, 'currency')) ?? 'INR';
+  const snap = await loadSnapshot(db);
+
+  // Monday of this week.
+  const weekStart = addDays(today, -((now.getDay() + 6) % 7));
+  const [customDaily, spentYesterday, bills, investments, checkins, logged, lastSyncAt, sentToday] = await Promise.all([
+    getCustomDailyBudget(db),
+    getSpendOn(db, yesterday),
+    listBillOccurrences(db, today, addDays(today, 42)),
+    listInvestments(db),
+    listCheckins(db, weekStart, today),
+    listLoggedDates(db),
+    getSetting(db, 'sync.lastSyncAt'),
+    getSentToday(db, today),
+  ]);
+
+  // Yesterday's budget = what today's budget was before yesterday's spending was taken out.
+  let yesterdayInfo: PlanInput['yesterday'] = null;
+  if (yesterday >= snap.cycle.start && snap.todayBudget !== null) {
+    const budget =
+      customDaily ?? Math.round((snap.todayBudget * snap.daysLeft + spentYesterday) / (snap.daysLeft + 1));
+    yesterdayInfo = { budget, spent: spentYesterday };
+  }
+
+  const monthAgo = addDays(today, -30);
+  return {
+    now,
+    today,
+    groups: groupsOf(settings),
+    logTime: settings.time,
+    cycle: snap.cycle,
+    daysLeft: snap.daysLeft,
+    nextPayday: addDays(snap.cycle.end, 1),
+    todayBudget: snap.todayBudget,
+    todayLeft: snap.todayLeft,
+    spentToday: snap.spentToday,
+    customDaily,
+    yesterday: yesterdayInfo,
+    streak: { current: snap.streak.current, loggedToday: snap.streak.loggedToday },
+    plan: snap.plan,
+    spent: snap.spent,
+    categories: snap.categories,
+    prevCategories: snap.prevCategories,
+    bills: bills.map((b) => ({ name: b.bill.name, amount: b.bill.amount, dueDate: b.dueDate, paid: b.paid })),
+    maturities: investments
+      .filter((i) => i.maturity_date && i.summary.maturityValue !== null)
+      .map((i) => ({ id: i.id, name: i.name, date: i.maturity_date!, value: i.summary.maturityValue! })),
+    staleValues: investments.filter(
+      (i) => KIND_INFO[i.kind].estimate && (i.value_date ?? i.created_at.slice(0, 10)) < monthAgo
+    ).length,
+    week: {
+      daysLogged: logged.filter((d) => d >= weekStart && d <= today).length,
+      daysOnBudget: checkins.filter((c) => c.on_budget === 1).length,
+      spent: 0,
+    },
+    cycleSaved: snap.spent.savings,
+    cycleIncome: snap.planIncome,
+    sync: { connected: lastSyncAt !== null, lastSyncAt },
+    sentToday,
+    fmt: (m) => formatMoney(m, currency),
+  };
+}
+
+// ── Scheduling ────────────────────────────────────────────────────
+
+async function ensureChannels() {
+  await Promise.all(
+    Object.values(CHANNELS).map((c) => Notifications.setNotificationChannelAsync(c.id, { name: c.name, importance: c.importance }))
+  );
+  // The old single "Reminders" channel is replaced by the four above.
+  await Notifications.deleteNotificationChannelAsync('reminders').catch(() => {});
+}
+
+let running: Promise<void> | null = null;
+
+/** Re-plans every upcoming notification from the latest data. Safe to call any time. */
+export function syncReminders(db: SQLiteDatabase): Promise<void> {
+  // Never run two re-plans at once (they'd cancel each other's work).
+  running = (running ?? Promise.resolve()).then(() => replan(db)).catch(() => {});
+  return running;
+}
+
+async function replan(db: SQLiteDatabase) {
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  await Promise.all(
+    scheduled
+      .filter(
+        (n) =>
+          n.identifier.startsWith(ID_PREFIX) ||
+          LEGACY.includes(n.identifier) ||
+          LEGACY_PREFIXES.some((p) => n.identifier.startsWith(p))
+      )
+      .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {}))
+  );
+  if (!(await Notifications.getPermissionsAsync()).granted) return;
+  await ensureChannels();
+
+  const settings = await getReminderSettings(db);
+  const input = await buildPlanInput(db, settings);
+  const fired = await firedPlannedToday(db, input.today);
+  const plan = planNotifications(input);
+  await setSetting(
+    db,
+    PLANNED_KEY,
+    JSON.stringify({
+      date: input.today,
+      fired,
+      times: plan.filter((n) => isoDay(n.at) === input.today).map((n) => n.at.getTime()),
+    })
+  );
+  for (const n of plan) {
+    await Notifications.scheduleNotificationAsync({
+      identifier: `${ID_PREFIX}${n.id}`.slice(0, 120),
+      content: { title: n.title, body: n.body, data: { url: n.url } },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: n.at, channelId: CHANNELS[n.group].id },
+    });
+  }
+}
+
+/**
+ * Sends alerts that depend on what was just logged (over budget, Needs/Wants used up,
+ * a big spend, goal progress, streak milestones). Each one is sent only once.
+ */
+export async function sendInstantAlerts(db: SQLiteDatabase) {
+  if (!(await Notifications.getPermissionsAsync()).granted) return;
+  const settings = await getReminderSettings(db);
+  const groups = groupsOf(settings);
+  if (!groups.spending && !groups.good && !groups.habits) return;
+
+  const today = isoDay(new Date());
+  const currency = (await getSetting(db, 'currency')) ?? 'INR';
+  const [snap, goals, alerted, recent] = await Promise.all([
+    loadSnapshot(db),
+    listGoals(db),
+    getAlerted(db),
+    // Only entries made in the last 10 minutes — never alert about old or restored data.
+    db.getAllAsync<{ id: number; amount: number; category: string }>(
+      `SELECT t.id, t.amount, c.name AS category FROM transactions t JOIN categories c ON c.id = t.category_id
+       WHERE t.type = 'expense' AND t.created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-10 minutes')`
+    ),
+  ]);
+
+  const alerts = instantAlerts({
+    today,
+    cycleStart: snap.cycle.start,
+    groups,
+    todayBudget: snap.todayBudget,
+    spentToday: snap.spentToday,
+    plan: snap.plan,
+    spent: snap.spent,
+    recentExpenses: recent,
+    goals: goals.map((g) => ({ id: g.id, name: g.name, target: g.target, saved: g.saved })),
+    streak: { current: snap.streak.current, loggedToday: snap.streak.loggedToday },
+    alerted,
+    fmt: (m) => formatMoney(m, currency),
+  });
+  if (alerts.length === 0) return;
+
+  // First time we see a threshold that's already crossed (e.g. right after an update), just remember it.
+  const firstRun = (await getSetting(db, ALERTED_KEY)) === null;
+  const sentToday = await getSentToday(db, today);
+  let sent = 0;
+  if (!firstRun) {
+    await ensureChannels();
+    // Respect the daily limit; the most urgent (first) alerts win.
+    for (const a of alerts.slice(0, Math.max(0, 3 - sentToday))) {
+      await Notifications.scheduleNotificationAsync({
+        content: { title: a.title, body: a.body, data: { url: a.url } },
+        trigger: { channelId: CHANNELS[a.group].id },
+      });
+      sent += 1;
+    }
+  }
+  for (const a of alerts) alerted.add(a.key);
+  await setSetting(db, ALERTED_KEY, JSON.stringify([...alerted].slice(-300)));
+  if (sent) {
+    await bumpSentToday(db, today, sent);
+    await syncReminders(db); // fewer slots left today
+  }
 }
 
 /** Opens the screen a notification points to when the user taps it. */

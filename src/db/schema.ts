@@ -22,7 +22,7 @@ const DEFAULT_CATEGORIES: Record<TxType, string[]> = {
 /** Default Needs/Wants split for spend categories (anything not listed is a Want). */
 export const DEFAULT_NEEDS = ['Groceries', 'Transport', 'Rent', 'Bills', 'Health', 'Education'];
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 8;
 
 /** Runs once per app start via `SQLiteProvider.onInit`. Uses `PRAGMA user_version` for migrations. */
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
@@ -193,7 +193,51 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
     version = 6;
   }
 
-  // Next migration: `if (version === 6) { ...; PRAGMA user_version = 7 }`
+  if (version === 6) {
+    // Savings pots: where saved money is kept (bank savings, cash at home, a wallet…).
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        CREATE TABLE IF NOT EXISTS pots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          emoji TEXT NOT NULL DEFAULT '🏦',
+          rate_bp INTEGER NOT NULL DEFAULT 0 CHECK (rate_bp >= 0),
+          compounding TEXT NOT NULL DEFAULT 'quarterly',
+          archived INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE TABLE IF NOT EXISTS pot_moves (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          kind TEXT NOT NULL CHECK (kind IN ('withdraw', 'transfer', 'set')),
+          pot_id INTEGER NOT NULL REFERENCES pots(id) ON DELETE CASCADE,
+          to_pot_id INTEGER REFERENCES pots(id) ON DELETE CASCADE,
+          amount INTEGER NOT NULL CHECK (amount >= 0),
+          date TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE INDEX IF NOT EXISTS idx_pot_moves_pot ON pot_moves (pot_id);
+        ALTER TABLE transactions ADD COLUMN pot_id INTEGER;
+        CREATE INDEX IF NOT EXISTS idx_transactions_pot ON transactions (pot_id);
+        PRAGMA user_version = 7;
+      `);
+    });
+    version = 7;
+  }
+
+  if (version === 7) {
+    // Remember which pot withdrawal paid for an investment / top-up, so edits and removals stay in sync.
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE investments ADD COLUMN funding_move_id INTEGER;
+        ALTER TABLE investment_topups ADD COLUMN funding_move_id INTEGER;
+        PRAGMA user_version = 8;
+      `);
+    });
+    version = 8;
+  }
+
+  // Next migration: `if (version === 8) { ...; PRAGMA user_version = 9 }`
 }
 
 /** Fills in a bucket for any category that has none (new installs, upgrades, old backups). */

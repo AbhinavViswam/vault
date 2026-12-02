@@ -2,8 +2,9 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { listGoals } from '@/db/goals-repo';
 import { listInvestments } from '@/db/investments-repo';
+import { getNetWorth } from '@/db/net-worth-repo';
 import { getBucketTotals, getPaydayDay } from '@/db/plan-repo';
-import { getCategoryBreakdown, getTotals } from '@/db/repo';
+import { getCategoryBreakdown } from '@/db/repo';
 import { useQuery } from '@/db/store';
 import { daysBetween, shiftCycle, splitAmounts } from '@/domain/budget';
 import type { Snapshot } from '@/domain/insights';
@@ -24,7 +25,7 @@ export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
     new Date(Number(prev.start.slice(0, 4)), Number(prev.start.slice(5, 7)) - 1, Number(prev.start.slice(8)) + daysElapsed - 1)
   );
 
-  const [plan, spent, categories, prevCategories, allTime, goals, investments] = await Promise.all([
+  const [plan, spent, categories, prevCategories, worth, goals, investments] = await Promise.all([
     db.getFirstAsync<{ income: number; needs_pct: number; wants_pct: number; savings_pct: number }>(
       'SELECT income, needs_pct, wants_pct, savings_pct FROM budget_plans WHERE cycle_start = ?',
       cycle.start
@@ -32,7 +33,7 @@ export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
     getBucketTotals(db, cycle),
     getCategoryBreakdown(db, 'expense', { from: cycle.start, to: cycle.end }),
     getCategoryBreakdown(db, 'expense', { from: prev.start, to: prevSamePointEnd }),
-    getTotals(db),
+    getNetWorth(db),
     listGoals(db),
     listInvestments(db),
   ]);
@@ -55,7 +56,8 @@ export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
     streak: t.streak,
     categories: categories.map((c) => ({ name: c.name, total: c.total })),
     prevCategories: prevCategories.map((c) => ({ name: c.name, total: c.total })),
-    totalSavedAllTime: allTime.saving,
+    // Same as the Savings tab: savings (after withdrawals, incl. pot interest) + investments today.
+    totalSavedAllTime: worth.savings + worth.investments,
     goals: goals.map((g) => ({
       name: g.name,
       emoji: g.emoji,
