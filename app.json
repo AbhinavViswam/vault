@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vault",
     "slug": "Vault",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "vault",
@@ -16,7 +16,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.vault.moneymanager",
-      "versionCode": 4
+      "versionCode": 5
     },
     "plugins": [
       "expo-router",
