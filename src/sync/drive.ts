@@ -9,7 +9,12 @@ const FIELDS = 'id,modifiedTime,size';
 
 export type RemoteFile = { id: string; modifiedTime: string; size?: string };
 
-async function driveFetch(url: string, init: RequestInit = {}, retry = true): Promise<Response> {
+async function driveFetch(
+  url: string,
+  init: RequestInit = {},
+  retry = true,
+  okStatuses: number[] = []
+): Promise<Response> {
   const token = await getAccessToken();
   const res = await fetch(url, {
     ...init,
@@ -18,9 +23,9 @@ async function driveFetch(url: string, init: RequestInit = {}, retry = true): Pr
   // Cached token expired or was revoked: drop it and try once more with a fresh one.
   if (res.status === 401 && retry) {
     await invalidateAccessToken(token);
-    return driveFetch(url, init, false);
+    return driveFetch(url, init, false, okStatuses);
   }
-  if (!res.ok) {
+  if (!res.ok && !okStatuses.includes(res.status)) {
     let message = `Google Drive request failed (${res.status}).`;
     try {
       const body = await res.json();
@@ -31,14 +36,28 @@ async function driveFetch(url: string, init: RequestInit = {}, retry = true): Pr
   return res;
 }
 
-/** The app's backup file in Drive, or `null` if none has been uploaded yet. */
-export async function findBackupFile(): Promise<RemoteFile | null> {
+async function queryBackupFiles(pageSize: number): Promise<RemoteFile[]> {
   const q = encodeURIComponent(`name = '${FILE_NAME}' and trashed = false`);
   const res = await driveFetch(
-    `${API}/files?spaces=appDataFolder&q=${q}&orderBy=modifiedTime desc&pageSize=1&fields=files(${FIELDS})`
+    `${API}/files?spaces=appDataFolder&q=${q}&orderBy=modifiedTime desc&pageSize=${pageSize}&fields=files(${FIELDS})`
   );
   const body: { files: RemoteFile[] } = await res.json();
-  return body.files[0] ?? null;
+  return body.files;
+}
+
+/** The app's backup file in Drive, or `null` if none has been uploaded yet. */
+export async function findBackupFile(): Promise<RemoteFile | null> {
+  const files = await queryBackupFiles(1);
+  return files[0] ?? null;
+}
+
+/** Permanently deletes all Vault backup files in the hidden `appDataFolder`. */
+export async function deleteBackupFiles(): Promise<number> {
+  const files = await queryBackupFiles(100);
+  for (const file of files) {
+    await driveFetch(`${API}/files/${file.id}`, { method: 'DELETE' }, true, [404]);
+  }
+  return files.length;
 }
 
 export async function downloadBackupFile(id: string) {

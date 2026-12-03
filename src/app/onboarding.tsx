@@ -21,7 +21,8 @@ import { CURRENCIES, DEFAULT_CURRENCY, formatMoney, parseMoney } from '@/lib/mon
 import { usePalette } from '@/lib/palette';
 import { getReminderSettings, setCheckinReminder } from '@/notifications/reminders';
 import { biometricSupport, setBiometricUnlock, useLockState } from '@/security/app-lock';
-import { connectGoogleDrive, pullFromDrive } from '@/sync/sync';
+import { promptDriveConnectResult } from '@/sync/prompts';
+import { connectGoogleDrive } from '@/sync/sync';
 
 const HOME = '/' as Href;
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
@@ -124,24 +125,26 @@ function Welcome({ onStart }: { onStart: () => void }) {
   const colors = usePalette();
   const [busy, setBusy] = useState(false);
 
-  async function restore() {
+  function runSyncTask(task: () => Promise<void>, failTitle: string) {
     setBusy(true);
-    try {
+    Promise.resolve()
+      .then(task)
+      .catch((e) => showAlert(failTitle, e instanceof Error ? e.message : String(e)))
+      .finally(() => setBusy(false));
+  }
+
+  function restore() {
+    runSyncTask(async () => {
       const res = await connectGoogleDrive(db);
-      if (res.status === 'cancelled') return;
-      if (res.status === 'uploaded') {
-        showAlert('No backup yet', 'Your Google Drive has no Vault data yet — let’s set things up. Your data will back up there from now on.');
-        onStart();
-        return;
-      }
-      await pullFromDrive(db);
-      // The restored settings include "onboarded".
-      router.replace(HOME);
-    } catch (e) {
-      showAlert('Couldn’t restore', e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
+      promptDriveConnectResult({
+        db,
+        result: res,
+        run: runSyncTask,
+        source: 'onboarding',
+        onRestored: () => router.replace(HOME),
+        onConnectedAsNew: onStart,
+      });
+    }, 'Couldn’t connect');
   }
 
   return (

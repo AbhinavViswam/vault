@@ -8,6 +8,7 @@ import { BillRow } from '@/components/bill-row';
 import { Card } from '@/components/card';
 import { DailyBars, SegmentToggle } from '@/components/charts';
 import { AddFab } from '@/components/fab';
+import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import { SectionTitle, SettingsButton } from '@/components/screen-title';
 import { TransactionRow } from '@/components/transaction-row';
@@ -37,6 +38,7 @@ export default function TodayScreen() {
   const db = useSQLiteContext();
   const currency = useCurrency();
   const colors = usePalette();
+  const tabBarHeight = useFloatingBarHeight();
   const { data, today } = useToday();
   const { data: reminder } = useQuery('reminder', getReminderSettings);
   const { data: snapshot } = useSnapshot();
@@ -70,7 +72,7 @@ export default function TodayScreen() {
 
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-canvas dark:bg-neutral-950">
-      <ScrollView contentContainerClassName="gap-4 pb-28">
+      <ScrollView contentContainerClassName="gap-4" contentContainerStyle={{ paddingBottom: tabBarHeight + 92 }}>
         {/* Greeting header */}
         <View className="flex-row items-center justify-between px-5 pt-4">
           <View className="flex-1">

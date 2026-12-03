@@ -27,9 +27,14 @@ import {
   type ReminderFlag,
 } from '@/notifications/reminders';
 import {
+  confirmDeleteDriveBackup,
+  confirmRestoreFromDrive,
+  formatSyncWhen,
+  promptDriveConnectResult,
+} from '@/sync/prompts';
+import {
   connectGoogleDrive,
   disconnectGoogleDrive,
-  pullFromDrive,
   pushToDrive,
   setAutoSync,
   useSyncState,
@@ -38,11 +43,6 @@ import {
 const PAYDAY_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-function formatWhen(iso: string | null) {
-  if (!iso) return 'Never';
-  return new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-}
 
 /** Phone makers that block background work unless the user allows Autostart. */
 const AUTOSTART_BRANDS = /xiaomi|redmi|poco|oppo|vivo|realme|oneplus|huawei|honor/i;
@@ -101,25 +101,6 @@ export default function SettingsScreen() {
 
   // ── Google Drive ────────────────────────────────────────────────
 
-  function confirmPull(when?: string) {
-    showAlert(
-      'Restore from Google Drive?',
-      `The Drive backup${when ? ` from ${formatWhen(when)}` : ''} will replace everything on this device.`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Restore',
-          style: 'destructive',
-          onPress: () =>
-            run(async () => {
-              await pullFromDrive(db);
-              showAlert('Restored', 'Your data now matches Google Drive.');
-            }, 'Restore failed'),
-        },
-      ]
-    );
-  }
-
   function confirmOverwriteDrive() {
     showAlert(
       'Overwrite Google Drive?',
@@ -138,20 +119,22 @@ export default function SettingsScreen() {
   function onConnect() {
     run(async () => {
       const result = await connectGoogleDrive(db);
-      if (result.status === 'remote-exists') {
-        showAlert(
-          'Backup found on Google Drive',
-          `Drive already has Vault data from ${formatWhen(result.remote.modifiedTime)}. Which copy do you want to keep?`,
-          [
-            { text: 'Use Drive data', onPress: () => confirmPull(result.remote.modifiedTime) },
-            { text: 'Use this device', onPress: confirmOverwriteDrive },
-          ]
-        );
-      }
+      promptDriveConnectResult({
+        db,
+        result,
+        run,
+        source: 'settings',
+        onRestored: () => showAlert('Restored', 'Your data now matches Google Drive.'),
+        onConnectedAsNew: () =>
+          showAlert('Connected', 'Your data is now backed up to Google Drive.', [{ text: 'OK' }], {
+            icon: 'check_circle',
+            tone: 'success',
+          }),
+      });
     }, 'Could not connect');
   }
 
-  function onSyncNow() {
+  function performSyncNow() {
     run(async () => {
       const result = await pushToDrive(db);
       if (result === 'conflict') {
@@ -160,7 +143,15 @@ export default function SettingsScreen() {
           'Another device updated your Google Drive backup. Choose which copy to keep.',
           [
             { text: 'Cancel', style: 'cancel' },
-            { text: 'Use Drive data', onPress: () => confirmPull() },
+            {
+              text: 'Use Drive data',
+              onPress: () =>
+                confirmRestoreFromDrive({
+                  db,
+                  run,
+                  onDone: () => showAlert('Restored', 'Your data now matches Google Drive.'),
+                }),
+            },
             { text: 'Use this device', style: 'destructive', onPress: confirmOverwriteDrive },
           ]
         );
@@ -168,11 +159,35 @@ export default function SettingsScreen() {
     }, 'Sync failed');
   }
 
+  function onSyncNow() {
+    showAlert(
+      'Sync with Google Drive?',
+      'Upload this device’s latest changes to your Google Drive backup?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sync now', onPress: performSyncNow },
+      ],
+      { icon: 'cloud_sync', tone: 'brand' }
+    );
+  }
+
   function onDisconnect() {
-    showAlert('Disconnect Google Drive?', 'Your data stays on this device and in Drive.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Disconnect', style: 'destructive', onPress: () => run(() => disconnectGoogleDrive(db), 'Error') },
-    ]);
+    showAlert(
+      'Disconnect Google Drive?',
+      'Your data stays on this device. Do you want to keep your backup in Google Drive or delete it too?',
+      [
+        {
+          text: 'Keep backup & disconnect',
+          onPress: () => run(() => disconnectGoogleDrive(db), 'Error'),
+        },
+        {
+          text: 'Delete backup & disconnect',
+          style: 'destructive',
+          onPress: () => confirmDeleteDriveBackup({ db, run }),
+        },
+        { text: 'Cancel', style: 'cancel' },
+      ]
+    );
   }
 
   // ── Manual file backup ──────────────────────────────────────────
@@ -196,7 +211,7 @@ export default function SettingsScreen() {
     const backup = picked;
     showAlert(
       'Replace all data?',
-      `This backup from ${formatWhen(backup.exportedAt)} has ${backup.transactions.length} transactions. Everything on this device will be replaced.`,
+      `This backup from ${formatSyncWhen(backup.exportedAt)} has ${backup.transactions.length} transactions. Everything on this device will be replaced.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -330,7 +345,7 @@ export default function SettingsScreen() {
                 key="last"
                 icon="sync"
                 label="Last synced"
-                value={working ? 'Syncing…' : formatWhen(sync.lastSyncAt)}
+                value={working ? 'Syncing…' : formatSyncWhen(sync.lastSyncAt)}
               />,
               <ToggleRow
                 key="auto"
@@ -340,7 +355,27 @@ export default function SettingsScreen() {
                 onChange={(v) => setAutoSync(db, v)}
               />,
               <NavRow key="now" icon="sync" label="Sync now" disabled={working} onPress={onSyncNow} />,
-              <NavRow key="pull" icon="file_download" label="Restore from Drive" disabled={working} onPress={() => confirmPull()} />,
+              <NavRow
+                key="pull"
+                icon="file_download"
+                label="Restore from Drive"
+                disabled={working}
+                onPress={() =>
+                  confirmRestoreFromDrive({
+                    db,
+                    run,
+                    onDone: () => showAlert('Restored', 'Your data now matches Google Drive.'),
+                  })
+                }
+              />,
+              <NavRow
+                key="delete-drive"
+                icon="delete_forever"
+                label="Delete Drive backup"
+                destructive
+                disabled={working}
+                onPress={() => confirmDeleteDriveBackup({ db, run })}
+              />,
               <NavRow key="off" label="Disconnect" destructive disabled={working} onPress={onDisconnect} />,
             ]
           )}

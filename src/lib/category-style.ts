@@ -8,7 +8,7 @@ const BY_NAME: Record<string, Style> = {
   food: { icon: 'restaurant', color: '#f97316' },
   groceries: { icon: 'shopping_cart', color: '#16a34a' },
   transport: { icon: 'directions_car', color: '#0891b2' },
-  rent: { icon: 'home', color: '#7c3aed' },
+  rent: { icon: 'home', color: '#4f46e5' },
   bills: { icon: 'receipt_long', color: '#d97706' },
   shopping: { icon: 'shopping_bag', color: '#db2777' },
   health: { icon: 'local_hospital', color: '#e11d48' },

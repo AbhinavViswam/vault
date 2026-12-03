@@ -7,6 +7,7 @@ import { BillRow } from '@/components/bill-row';
 import { Card, CARD_SHADOW } from '@/components/card';
 import { BucketDonut } from '@/components/charts';
 import { AddFab } from '@/components/fab';
+import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import { ScreenTitle, SectionTitle, SettingsButton } from '@/components/screen-title';
 import { TransactionRow } from '@/components/transaction-row';
@@ -55,9 +56,11 @@ export default function PlanScreen() {
   const maxSpend = topSpend[0]?.total ?? 1;
   const spendTotal = (breakdown ?? []).reduce((t, c) => t + c.total, 0) || 1;
 
+  const tabBarHeight = useFloatingBarHeight();
+
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-canvas dark:bg-neutral-950">
-      <ScrollView contentContainerClassName="gap-4 pb-28">
+      <ScrollView contentContainerClassName="gap-4" contentContainerStyle={{ paddingBottom: tabBarHeight + 92 }}>
         <ScreenTitle title="Plan" right={<SettingsButton />} />
 
         {/* Cycle switcher */}

@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useSnapshot } from '@/coach/snapshot';
 import { CARD_SHADOW } from '@/components/card';
+import { useFloatingBarHeight, useKeyboardVisible } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import {
   billsComingUp,
@@ -112,6 +113,8 @@ export default function CoachScreen() {
     inputRef.current?.clear();
   }
 
+  const tabBarHeight = useFloatingBarHeight();
+  const keyboardVisible = useKeyboardVisible();
   const insight = snapshot ? topInsight(snapshot, fmt) : null;
 
   return (
@@ -160,7 +163,9 @@ export default function CoachScreen() {
           ))}
         </ScrollView>
 
-        <View className="flex-row items-center gap-2 px-5 pb-3 pt-1">
+        <View
+          className="flex-row items-center gap-2 px-5 pt-1"
+          style={{ paddingBottom: keyboardVisible ? 12 : tabBarHeight + 10 }}>
           <View className="flex-1">
             <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
               <TextInput

@@ -32,7 +32,7 @@ function rand(i: number, k: number) {
   return x - Math.floor(x);
 }
 
-const COLORS = ['#7c3aed', '#db2777', '#d97706', '#2563eb', '#16a34a', '#f97316'];
+const COLORS = ['#4f46e5', '#db2777', '#d97706', '#2563eb', '#16a34a', '#f97316'];
 
 function parseSeen(raw: string | null): string[] {
   try {

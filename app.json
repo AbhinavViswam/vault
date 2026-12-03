@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vault",
     "slug": "Vault",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "vault",
@@ -16,18 +16,18 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.vault.moneymanager",
-      "versionCode": 3
+      "versionCode": 4
     },
     "plugins": [
       "expo-router",
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#f6f6f9",
+          "backgroundColor": "#f1f5f9",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 96,
           "dark": {
-            "backgroundColor": "#0c0b11",
+            "backgroundColor": "#090b10",
             "image": "./assets/images/splash-icon.png"
           }
         }
@@ -43,7 +43,8 @@
           "android": {
             "enableMinifyInReleaseBuilds": true,
             "enableShrinkResourcesInReleaseBuilds": true,
-            "useLegacyPackaging": true
+            "useLegacyPackaging": true,
+            "extraProguardRules": "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class * extends com.bumptech.glide.module.LibraryGlideModule { <init>(...); }\n-keep class * implements com.bumptech.glide.module.GlideModule { <init>(...); }"
           }
         }
       ],

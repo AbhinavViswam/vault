@@ -23,8 +23,8 @@ export function AppButton({ label, onPress, variant = 'filled', color, icon, dis
   const tint = color ?? (variant === 'filled' ? colors.brandFill : colors.brand);
   const off = disabled || busy;
   const filled = variant === 'filled';
-  const offFill = dark ? '#34313f' : '#d4d4d8';
-  const fg = filled ? (off && dark ? '#a1a1aa' : '#ffffff') : tint;
+  const offFill = dark ? '#2a3248' : '#cbd5e1';
+  const fg = filled ? (off && dark ? '#94a3b8' : '#ffffff') : tint;
   return (
     <Pressable
       onPress={onPress}

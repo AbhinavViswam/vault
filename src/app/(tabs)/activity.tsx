@@ -4,6 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { Card } from '@/components/card';
 import { AddFab } from '@/components/fab';
+import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import { ScreenTitle, SettingsButton } from '@/components/screen-title';
 import { TransactionRow } from '@/components/transaction-row';
@@ -41,6 +42,7 @@ export default function ActivityScreen() {
   const { data } = useQuery(`activity:${type ?? 'all'}`, (db) => listTransactions(db, { type }));
   const days = groupByDay(data ?? []);
 
+  const tabBarHeight = useFloatingBarHeight();
   const filters: { value: TxType | undefined; label: string }[] = [
     { value: undefined, label: 'All' },
     ...TX_TYPES.map((t) => ({ value: t, label: TX_TYPE_LABEL[t] })),
@@ -68,7 +70,8 @@ export default function ActivityScreen() {
       <FlatList
         data={days}
         keyExtractor={(d) => d.date}
-        contentContainerClassName="gap-4 pb-28 pt-1"
+        contentContainerClassName="gap-4 pt-1"
+        contentContainerStyle={{ paddingBottom: tabBarHeight + 92 }}
         renderItem={({ item }) => (
           <View className="gap-2">
             <View className="flex-row items-center justify-between px-5">

@@ -11,7 +11,7 @@ import {
 import { getSetting, setSetting } from '@/db/repo';
 import { notifyDataChanged } from '@/db/store';
 
-import { downloadBackupFile, findBackupFile, uploadBackupFile, type RemoteFile } from './drive';
+import { deleteBackupFiles, downloadBackupFile, findBackupFile, uploadBackupFile, type RemoteFile } from './drive';
 import {
   isGoogleSignInAvailable,
   restoreGoogleSession,
@@ -125,23 +125,61 @@ export async function initSync(db: SQLiteDatabase) {
 
 export type ConnectResult =
   | { status: 'cancelled' }
-  | { status: 'uploaded' }
-  /** Drive already has a backup — the UI must ask whether to restore it or overwrite it. */
+  /** No backup exists in Drive yet — the UI must confirm uploading this device's data. */
+  | { status: 'no-remote' }
+  /** Drive already has a backup — the UI must ask whether to restore it, replace it, or delete it. */
   | { status: 'remote-exists'; remote: RemoteFile };
 
-export function connectGoogleDrive(db: SQLiteDatabase): Promise<ConnectResult> {
+async function clearSyncKeys(db: SQLiteDatabase) {
+  await db.runAsync('DELETE FROM settings WHERE key IN (?, ?, ?, ?)', [
+    K.lastSyncAt,
+    K.remoteModifiedTime,
+    K.lastHash,
+    K.conflict,
+  ]);
+}
+
+export function connectGoogleDrive(_db: SQLiteDatabase): Promise<ConnectResult> {
   return exclusive(async () => {
     const user = await signInWithGoogle();
     if (!user) return { status: 'cancelled' } as const;
-    update({ user, error: null });
+    try {
+      const remote = await findBackupFile();
+      update({ user, error: null });
+      if (remote) return { status: 'remote-exists', remote } as const;
+      return { status: 'no-remote' } as const;
+    } catch (e) {
+      await signOutOfGoogle().catch(() => {});
+      update({ user: null, lastSyncAt: null, conflict: false });
+      throw e;
+    }
+  });
+}
 
-    const remote = await findBackupFile();
-    if (remote) return { status: 'remote-exists', remote } as const;
-
+/** Deletes any existing Drive backup files and uploads this device's data as a fresh baseline. */
+export function resetDriveAsNew(db: SQLiteDatabase) {
+  return exclusive(async () => {
+    await deleteBackupFiles();
     const backup = await createBackup(db);
     const uploaded = await uploadBackupFile(JSON.stringify(backup));
     await recordSync(db, uploaded, backup);
-    return { status: 'uploaded' } as const;
+  });
+}
+
+/**
+ * Permanently deletes Vault's backup from Google Drive and clears sync state.
+ * Optionally signs out (`disconnect = true`, default) so auto-sync will not re-upload.
+ */
+export function deleteDriveBackup(db: SQLiteDatabase, { disconnect = true } = {}) {
+  return exclusive(async () => {
+    await deleteBackupFiles();
+    await clearSyncKeys(db);
+    if (disconnect) {
+      await signOutOfGoogle();
+      update({ user: null, lastSyncAt: null, conflict: false, error: null });
+    } else {
+      update({ lastSyncAt: null, conflict: false, error: null });
+    }
   });
 }
 
@@ -199,12 +237,7 @@ export async function setAutoSync(db: SQLiteDatabase, enabled: boolean) {
 export function disconnectGoogleDrive(db: SQLiteDatabase) {
   return exclusive(async () => {
     await signOutOfGoogle();
-    await db.runAsync('DELETE FROM settings WHERE key IN (?, ?, ?, ?)', [
-      K.lastSyncAt,
-      K.remoteModifiedTime,
-      K.lastHash,
-      K.conflict,
-    ]);
+    await clearSyncKeys(db);
     update({ user: null, lastSyncAt: null, conflict: false, error: null });
   });
 }

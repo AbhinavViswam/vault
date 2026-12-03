@@ -9,6 +9,7 @@ import { ChoiceSheet } from '@/components/list';
 import { assignUnassigned, listPots, unassignedSavings, type PotView } from '@/db/pots-repo';
 import { notifyDataChanged , useQuery } from '@/db/store';
 import { GrowthLine } from '@/components/charts';
+import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { listMonthlySavings } from '@/db/daily-repo';
 import { Icon, type IconName } from '@/components/icon';
 import { ScreenTitle, SectionTitle, SettingsButton } from '@/components/screen-title';
@@ -34,12 +35,13 @@ export default function SavingsScreen() {
   const { data: monthly } = useQuery('savings:monthly', listMonthlySavings);
   const { data: pots } = useQuery(`pots:${toISODate(new Date())}`, (db) => listPots(db));
   const { data: unassigned } = useQuery('pots:unassigned', unassignedSavings);
+  const tabBarHeight = useFloatingBarHeight();
   const portfolio = portfolioTotals(investments ?? []);
   const gain = portfolio.value - portfolio.invested;
 
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-canvas dark:bg-neutral-950">
-      <ScrollView contentContainerClassName="gap-4 pb-10">
+      <ScrollView contentContainerClassName="gap-4" contentContainerStyle={{ paddingBottom: tabBarHeight + 24 }}>
         <ScreenTitle title="Savings" right={<SettingsButton />} />
 
         {/* Total money */}

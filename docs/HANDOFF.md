@@ -208,7 +208,7 @@ Client IDs are public identifiers; **never** commit/print the client secret. Det
 
 ## 10. Status & next steps
 
-Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync.
+Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync. 1.0.1 fixes a crash after deleting a savings pot (not R8-related; R8 stays on).
 Built in code, **needs on-phone verification**: smart notifications (incl. weekly Drive backup reminder),
 savings pots, 6-step onboarding, funding picker, delete-investment undo option, custom themed alert dialogs
 (`AlertHost`/`showAlert`), bug fixes from 2026-12-02 (tests cover the maths, alert model & SQLite repos).

@@ -5,12 +5,12 @@
 
 /* Keep in sync with src/lib/palette.ts */
 @theme {
-  --color-brand: #7c3aed;
-  --color-brand-strong: #6d28d9;
-  --color-brand-soft: #ede9fe;
-  --color-canvas: #f6f6f9;
-  --color-ink: #18181b;
-  --color-muted: #71717a;
+  --color-brand: #4f46e5;
+  --color-brand-strong: #4338ca;
+  --color-brand-soft: #e0e7ff;
+  --color-canvas: #f1f5f9;
+  --color-ink: #0f172a;
+  --color-muted: #64748b;
   --color-income: #16a34a;
   --color-expense: #e11d48;
   --color-saving: #2563eb;
@@ -18,21 +18,21 @@
   --color-wants: #db2777;
   --color-streak: #f97316;
 
-  /* Dark surfaces: neutrals with a faint violet tint so they sit with the accent. */
-  --color-neutral-700: #34313f;
-  --color-neutral-800: #24222d;
-  --color-neutral-900: #17161e;
-  --color-neutral-950: #0c0b11;
+  /* Dark surfaces: deep obsidian with midnight slate cards so the indigo accent pops. */
+  --color-neutral-700: #2a3248;
+  --color-neutral-800: #1c2233;
+  --color-neutral-900: #121621;
+  --color-neutral-950: #090b10;
 }
 
 /* Dark mode: the semantic tokens adapt, so `text-muted`, `bg-canvas` etc. just work. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-brand: #8b5cf6;
-    --color-brand-soft: #2b2047;
-    --color-canvas: #0c0b11;
-    --color-ink: #f4f4f5;
-    --color-muted: #a1a1aa;
+    --color-brand: #6366f1;
+    --color-brand-soft: #1e1b4b;
+    --color-canvas: #090b10;
+    --color-ink: #f1f5f9;
+    --color-muted: #94a3b8;
     --color-income: #22c55e;
     --color-expense: #f43f5e;
     --color-saving: #3b82f6;

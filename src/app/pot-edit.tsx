@@ -22,7 +22,8 @@ const SUGGESTIONS = ['SBI savings', 'Cash at home', 'Slice', 'Emergency fund', '
 export default function PotEditScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { data: pot } = useQuery(`pot:${id ?? 'new'}`, (db) => (id ? getPot(db, Number(id)) : Promise.resolve(null)));
-  if (id && pot === undefined) return null;
+  // Editing: wait for the pot, and render nothing once it's deleted (the screen is closing).
+  if (id && !pot) return null;
   return <PotForm pot={pot ?? null} />;
 }
 
@@ -48,8 +49,10 @@ function PotForm({ pot }: { pot: PotView | null }) {
   }
 
   function confirmDelete() {
+    if (!pot) return;
+    const potId = pot.id;
     showAlert(
-      `Delete ${pot!.name}?`,
+      `Delete ${pot.name}?`,
       'Savings you put in it stay in your history (just not in a pot). Withdrawals, transfers and corrections for this pot are removed.',
       [
         { text: 'Cancel', style: 'cancel' },
@@ -57,7 +60,7 @@ function PotForm({ pot }: { pot: PotView | null }) {
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
-            await removePot(db, pot!.id);
+            await removePot(db, potId);
             notifyDataChanged();
             router.dismissTo('/goals');
           },

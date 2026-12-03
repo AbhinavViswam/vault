@@ -118,10 +118,10 @@ function AlertDialog({ request }: { request: AlertRequest }) {
                 fg = colors.textMuted;
                 heightClass = 'min-h-11';
               } else if (isCancel) {
-                bg = dark ? '#272432' : '#f4f4f5';
+                bg = dark ? '#1c2233' : '#f1f5f9';
                 fg = colors.text;
               } else if (stacked && hasDestructive) {
-                bg = dark ? '#272432' : '#f4f4f5';
+                bg = dark ? '#1c2233' : '#f1f5f9';
                 fg = colors.text;
               }
 
