@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useSnapshot } from '@/coach/snapshot';
 import { CARD_SHADOW } from '@/components/card';
-import { useFloatingBarHeight, useKeyboardVisible } from '@/components/floating-tab-bar';
+import { useKeyboardVisible } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import {
   billsComingUp,
@@ -113,24 +113,15 @@ export default function CoachScreen() {
     inputRef.current?.clear();
   }
 
-  const tabBarHeight = useFloatingBarHeight();
   const keyboardVisible = useKeyboardVisible();
   const insight = snapshot ? topInsight(snapshot, fmt) : null;
 
   return (
-    <SafeAreaView edges={['top']} className="flex-1 bg-canvas dark:bg-neutral-950">
+    <SafeAreaView edges={['bottom']} className="flex-1 bg-canvas dark:bg-neutral-950">
       <KeyboardAvoidingView behavior="padding" className="flex-1">
-        <View className="flex-row items-center gap-3 px-5 pb-3 pt-4">
-          <View className="h-12 w-12 items-center justify-center rounded-2xl bg-brand">
-            <Icon name="auto_awesome" size={26} color="#ffffff" />
-          </View>
-          <View className="flex-1">
-            <Text className="text-2xl font-bold text-ink dark:text-neutral-50">Coach</Text>
-            <View className="flex-row items-center gap-1">
-              <Icon name="lock" size={13} color={colors.textMuted} />
-              <Text className="text-xs text-muted">From your own data · offline · private</Text>
-            </View>
-          </View>
+        <View className="flex-row items-center justify-center gap-1 pt-3">
+          <Icon name="lock" size={13} color={colors.textMuted} />
+          <Text className="text-xs text-muted">Answers come from your own data · offline · private</Text>
         </View>
 
         <ScrollView ref={scrollRef} className="flex-1" contentContainerClassName="gap-3 px-5 py-3">
@@ -165,7 +156,7 @@ export default function CoachScreen() {
 
         <View
           className="flex-row items-center gap-2 px-5 pt-1"
-          style={{ paddingBottom: keyboardVisible ? 12 : tabBarHeight + 10 }}>
+          style={{ paddingBottom: keyboardVisible ? 12 : 10 }}>
           <View className="flex-1">
             <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
               <TextInput

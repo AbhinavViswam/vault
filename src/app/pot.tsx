@@ -51,7 +51,7 @@ export default function PotScreen() {
           headerRight: () => (
             <Pressable
               hitSlop={10}
-              accessibilityLabel="Edit pot"
+              accessibilityLabel="Edit account"
               onPress={() => router.push({ pathname: '/pot-edit', params: { id } })}>
               <Icon name="edit" size={22} color={colors.text} />
             </Pressable>

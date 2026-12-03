@@ -19,6 +19,11 @@ import { fillDays } from '@/domain/charts';
 import { topInsight } from '@/domain/insights';
 import { useCurrency } from '@/hooks/use-currency';
 import { useToday } from '@/hooks/use-today';
+import { GettingStarted } from '@/components/getting-started';
+import { InfoButton } from '@/components/info-button';
+import { getFirstLogDate } from '@/db/checklist-repo';
+import { daysBetween } from '@/domain/budget';
+import { isEarned, payWords } from '@/domain/pay';
 import { toISODate } from '@/lib/dates';
 import { formatCompact, formatMoney } from '@/lib/money';
 import { BUCKET_COLOR, TYPE_COLOR, usePalette } from '@/lib/palette';
@@ -42,6 +47,7 @@ export default function TodayScreen() {
   const { data, today } = useToday();
   const { data: reminder } = useQuery('reminder', getReminderSettings);
   const { data: snapshot } = useSnapshot();
+  const { data: firstLog } = useQuery('firstLogDate', getFirstLogDate);
   const insight = snapshot ? topInsight(snapshot, (m) => formatMoney(m, currency)) : null;
 
   if (!data) return <SafeAreaView className="flex-1 bg-canvas dark:bg-neutral-950" />;
@@ -52,7 +58,10 @@ export default function TodayScreen() {
   const hour = new Date().getHours();
   const checkinHour = reminder ? Math.min(CHECKIN_FROM_HOUR, parseTime(reminder.time).hour) : CHECKIN_FROM_HOUR;
   const showCheckin = !checkin && hour >= checkinHour;
-  const daysToPayday = snapshot?.daysLeft ?? null;
+  // Only salaries and weekly pay have a payday to count down to.
+  const daysToPayday = data.nextPayday ? (snapshot?.daysLeft ?? null) : null;
+  const words = payWords(data.schedule.frequency);
+  const earned = isEarned(data.schedule.frequency);
   const plan = snapshot?.plan ?? null;
 
   async function checkIn(onBudget: boolean) {
@@ -80,6 +89,7 @@ export default function TodayScreen() {
             <Text className="text-2xl font-bold text-ink dark:text-neutral-50">{greeting(hour)} 👋</Text>
           </View>
           <View className="flex-row items-center gap-2">
+            {data.daysLogged >= 3 && (
             <Pressable
               onPress={() => router.push('/streak')}
               accessibilityLabel={`${streak.current} day streak`}
@@ -87,15 +97,28 @@ export default function TodayScreen() {
               <Icon name="local_fire_department" size={18} color="#f97316" />
               <Text className="text-sm font-bold text-orange-600 dark:text-orange-400">{streak.current}</Text>
             </Pressable>
+            )}
             <SettingsButton />
           </View>
         </View>
+
+        <GettingStarted />
 
         {/* Budget hero */}
         {budget !== null && left !== null ? (
           <Card onPress={() => router.push('/daily-budget')} className="mx-5 gap-4 p-5" accessibilityLabel="Daily budget">
             <View className="flex-row items-center justify-between">
-              <Text className="text-sm font-medium text-muted">{over ? 'Over today’s budget by' : 'Left to spend today'}</Text>
+              <View className="flex-row items-center gap-1.5">
+                <Text className="text-sm font-medium text-muted">{over ? 'Over today’s budget by' : 'Left to spend today'}</Text>
+                <InfoButton
+                  title="Today’s budget"
+                  text={
+                    data.schedule.frequency === 'daily'
+                      ? 'What’s left of your Needs + Wants money from what you’ve earned. Log your pay and it grows.'
+                      : 'Your Needs + Wants money, shared over the days until you’re paid. Spend less today and tomorrow gets more.'
+                  }
+                />
+              </View>
               {daysToPayday !== null && (
                 <View className="flex-row items-center gap-1 rounded-full bg-brand-soft px-2.5 py-1 dark:bg-brand/25">
                   <Icon name="calendar_month" size={14} color={colors.brand} />
@@ -133,9 +156,11 @@ export default function TodayScreen() {
             </View>
             <Text className="text-xl font-bold text-ink dark:text-neutral-50">Get a daily budget</Text>
             <Text className="text-base text-muted">
-              Plan this cycle’s salary and Vault works out how much you can spend each day.
+              {earned
+                ? `Log what you earn and Vault works out how much you can spend — only from money you actually have.`
+                : 'Plan this month’s salary and Vault works out how much you can spend each day.'}
             </Text>
-            <Text className="mt-1 text-base font-semibold text-brand">Plan my salary →</Text>
+            <Text className="mt-1 text-base font-semibold text-brand">{words.planCta} →</Text>
           </Card>
         )}
 
@@ -166,19 +191,22 @@ export default function TodayScreen() {
           </View>
         )}
 
-        {/* Spending trend */}
-        <SpendTrend budget={budget} currency={currency} />
+        {/* Spending trend — once there's a week of data to show */}
+        {firstLog && daysBetween(firstLog, today) >= 7 && <SpendTrend budget={budget} currency={currency} />}
 
-        {/* Coach insight */}
-        {insight && (
-          <Pressable
-            onPress={() => router.push('/coach')}
-            className="mx-5 flex-row items-center gap-3 rounded-2xl bg-brand-soft px-4 py-3.5 active:opacity-70 dark:bg-brand/20">
-            <Icon name="tips_and_updates" size={22} color={colors.brand} />
-            <Text className="flex-1 text-sm font-medium text-ink dark:text-neutral-200">{insight.text}</Text>
-            <Icon name="chevron_right" size={20} color={colors.brand} />
-          </Pressable>
-        )}
+        {/* Ask Vault (the coach) */}
+        <Pressable
+          onPress={() => router.push('/coach')}
+          className="mx-5 flex-row items-center gap-3 rounded-2xl bg-brand-soft px-4 py-3.5 active:opacity-70 dark:bg-brand/20">
+          <Icon name={insight ? 'tips_and_updates' : 'auto_awesome'} size={22} color={colors.brand} />
+          <View className="flex-1">
+            <Text className="text-sm font-bold text-brand">Ask Vault</Text>
+            <Text className="text-sm text-ink dark:text-neutral-200">
+              {insight ? insight.text : 'Can I afford it? Where’s my money going? Ask anything.'}
+            </Text>
+          </View>
+          <Icon name="chevron_right" size={20} color={colors.brand} />
+        </Pressable>
 
         {/* Nightly check-in */}
         {showCheckin && (

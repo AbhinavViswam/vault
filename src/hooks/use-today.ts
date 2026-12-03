@@ -8,10 +8,11 @@ import {
   getSpendOn,
   listLoggedDates,
 } from '@/db/daily-repo';
-import { getPaydayDay, getPlanForCycle } from '@/db/plan-repo';
+import { getPaySchedule, getPeriodPlan } from '@/db/plan-repo';
 import { listTransactions } from '@/db/repo';
 import { useQuery } from '@/db/store';
-import { cycleFor, daysLeft, splitAmounts, todayBudget } from '@/domain/budget';
+import { splitAmounts, todayBudget } from '@/domain/budget';
+import { budgetDays, nextPayday, periodFor } from '@/domain/pay';
 import { DUE_SOON_DAYS } from '@/domain/planning';
 import { computeStreak } from '@/domain/streak';
 import { toISODate } from '@/lib/dates';
@@ -19,11 +20,11 @@ import { toISODate } from '@/lib/dates';
 export async function loadToday(db: SQLiteDatabase, today: string) {
   const now = new Date();
   const yesterday = toISODate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
-  const paydayDay = await getPaydayDay(db);
-  const cycle = cycleFor(now, paydayDay);
+  const schedule = await getPaySchedule(db);
+  const cycle = periodFor(now, schedule);
 
   const [plan, customDaily, spentToday, checkin, loggedDates, todayTx, bills] = await Promise.all([
-    getPlanForCycle(db, cycle.start),
+    getPeriodPlan(db, cycle, schedule),
     getCustomDailyBudget(db),
     getSpendOn(db, today),
     getCheckin(db, today),
@@ -47,13 +48,16 @@ export async function loadToday(db: SQLiteDatabase, today: string) {
     plan: planned,
     spentBeforeToday,
     spentToday,
-    daysLeft: daysLeft(cycle, today),
+    daysLeft: budgetDays(schedule, cycle, today),
     customDaily,
     reserved,
   });
 
   return {
     cycle,
+    schedule,
+    /** Next expected payday, or null for daily/irregular pay. */
+    nextPayday: nextPayday(schedule, cycle),
     hasPlan: plan != null,
     isCustomBudget: customDaily != null,
     budget,
@@ -61,6 +65,8 @@ export async function loadToday(db: SQLiteDatabase, today: string) {
     spentToday,
     checkin,
     streak: computeStreak(loggedDates, today),
+    /** Days with anything logged — the streak badge waits for 3. */
+    daysLogged: loggedDates.length,
     todayTx,
     billsDue,
     allBills: bills,

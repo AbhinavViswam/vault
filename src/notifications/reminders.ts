@@ -201,7 +201,8 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
 
   // Yesterday's budget = what today's budget was before yesterday's spending was taken out.
   let yesterdayInfo: PlanInput['yesterday'] = null;
-  if (yesterday >= snap.cycle.start && snap.todayBudget !== null) {
+  // (With daily wages the budget isn't spread evenly, so this estimate doesn't apply.)
+  if (yesterday >= snap.cycle.start && snap.todayBudget !== null && (customDaily !== null || snap.payFrequency !== 'daily')) {
     const budget =
       customDaily ?? Math.round((snap.todayBudget * snap.daysLeft + spentYesterday) / (snap.daysLeft + 1));
     yesterdayInfo = { budget, spent: spentYesterday };
@@ -215,7 +216,8 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
     logTime: settings.time,
     cycle: snap.cycle,
     daysLeft: snap.daysLeft,
-    nextPayday: addDays(snap.cycle.end, 1),
+    nextPayday: snap.nextPayday,
+    payFrequency: snap.payFrequency,
     todayBudget: snap.todayBudget,
     todayLeft: snap.todayLeft,
     spentToday: snap.spentToday,

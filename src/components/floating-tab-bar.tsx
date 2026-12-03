@@ -18,7 +18,6 @@ const TAB_META: Record<string, TabMeta> = {
   index: { label: 'Today', icon: 'today' },
   plan: { label: 'Plan', icon: 'pie_chart' },
   goals: { label: 'Savings', icon: 'savings' },
-  coach: { label: 'Coach', icon: 'forum' },
   activity: { label: 'Activity', icon: 'receipt_long' },
 };
 

@@ -3,10 +3,11 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import { listGoals } from '@/db/goals-repo';
 import { listInvestments } from '@/db/investments-repo';
 import { getNetWorth } from '@/db/net-worth-repo';
-import { getBucketTotals, getPaydayDay } from '@/db/plan-repo';
+import { getBucketTotals, getPeriodPlan } from '@/db/plan-repo';
 import { getCategoryBreakdown } from '@/db/repo';
 import { useQuery } from '@/db/store';
-import { daysBetween, shiftCycle, splitAmounts } from '@/domain/budget';
+import { daysBetween, splitAmounts } from '@/domain/budget';
+import { budgetDays, shiftPeriod } from '@/domain/pay';
 import type { Snapshot } from '@/domain/insights';
 import { KIND_INFO } from '@/domain/investments';
 import { loadToday } from '@/hooks/use-today';
@@ -16,20 +17,16 @@ import { toISODate } from '@/lib/dates';
 export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
   const today = toISODate(new Date());
   const t = await loadToday(db, today);
-  const { cycle } = t;
-  const paydayDay = await getPaydayDay(db);
+  const { cycle, schedule } = t;
 
   const daysElapsed = Math.min(daysBetween(cycle.start, today), daysBetween(cycle.start, cycle.end));
-  const prev = shiftCycle(cycle, -1, paydayDay);
+  const prev = shiftPeriod(cycle, -1, schedule);
   const prevSamePointEnd = toISODate(
     new Date(Number(prev.start.slice(0, 4)), Number(prev.start.slice(5, 7)) - 1, Number(prev.start.slice(8)) + daysElapsed - 1)
   );
 
   const [plan, spent, categories, prevCategories, worth, goals, investments] = await Promise.all([
-    db.getFirstAsync<{ income: number; needs_pct: number; wants_pct: number; savings_pct: number }>(
-      'SELECT income, needs_pct, wants_pct, savings_pct FROM budget_plans WHERE cycle_start = ?',
-      cycle.start
-    ),
+    getPeriodPlan(db, cycle, schedule),
     getBucketTotals(db, cycle),
     getCategoryBreakdown(db, 'expense', { from: cycle.start, to: cycle.end }),
     getCategoryBreakdown(db, 'expense', { from: prev.start, to: prevSamePointEnd }),
@@ -44,6 +41,9 @@ export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
     cycleDays: daysBetween(cycle.start, cycle.end),
     daysElapsed,
     daysLeft: Math.max(0, daysBetween(today, cycle.end)),
+    budgetDays: budgetDays(schedule, cycle, today),
+    payFrequency: schedule.frequency,
+    nextPayday: t.nextPayday,
     plan: plan
       ? splitAmounts(plan.income, { needs: plan.needs_pct, wants: plan.wants_pct, savings: plan.savings_pct })
       : null,

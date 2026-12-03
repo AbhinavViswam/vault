@@ -8,8 +8,8 @@ import { Chip } from './chip';
 
 const HINT = {
   none: 'Nothing else changes — use this for money you invested before you started Vault.',
-  month: 'Comes out of “In hand” and counts as savings this month.',
-  pot: 'Taken out of that savings pot — its balance goes down by this amount.',
+  month: 'Comes out of your spending money and counts as savings this month.',
+  pot: 'Taken out of that account — its balance goes down.',
 };
 
 /** Where an investment's money came from, so Total money never counts it twice. */

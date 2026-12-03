@@ -7,8 +7,18 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { listBillOccurrences } from '@/db/bills-repo';
 import { listGoals, type GoalWithSaved } from '@/db/goals-repo';
 import { reapplySetupBalance } from '@/db/net-worth-repo';
-import { getLatestPlan, getPaydayDay, getPlanForCycle, savePaydayPlan } from '@/db/plan-repo';
-import { listCategories } from '@/db/repo';
+import {
+  getLatestPlan,
+  getPaydayDay,
+  getPaySchedule,
+  getPaySplit,
+  getPlanForCycle,
+  savePaydayPlan,
+  setPayFrequency,
+  setPaySplit,
+  setPayWeekday,
+} from '@/db/plan-repo';
+import { createTransaction, listCategories } from '@/db/repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import { BUCKETS, BUCKET_LABEL, type BudgetPlan, type Category } from '@/db/types';
 import {
@@ -23,11 +33,21 @@ import {
   type Cycle,
   type Split,
 } from '@/domain/budget';
+import {
+  isEarned,
+  PAY_FREQUENCIES,
+  PAY_FREQUENCY_HINT,
+  PAY_FREQUENCY_LABEL,
+  WEEKDAYS,
+  type PayFrequency,
+  type PaySchedule,
+} from '@/domain/pay';
 import { useCurrency } from '@/hooks/use-currency';
 import { toISODate } from '@/lib/dates';
 import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
 import { BUCKET_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
+import { PotPicker } from '@/components/pot-picker';
 
 const HOME = '/' as Href;
 
@@ -40,6 +60,9 @@ const PRESETS: { label: string; split: Split }[] = [
 
 type Loaded = {
   paydayDay: number;
+  schedule: PaySchedule;
+  /** Needs/Wants/Savings % used for daily/weekly/irregular pay. */
+  paySplit: Split;
   categories: Category[];
   latest: BudgetPlan | null;
   goals: GoalWithSaved[];
@@ -68,6 +91,8 @@ async function load(db: Parameters<typeof getPaydayDay>[0], cycleStart?: string)
   }
   return {
     paydayDay,
+    schedule: await getPaySchedule(db),
+    paySplit: await getPaySplit(db),
     categories: await listCategories(db),
     latest: await getLatestPlan(db),
     goals: await listGoals(db),
@@ -79,19 +104,303 @@ async function load(db: Parameters<typeof getPaydayDay>[0], cycleStart?: string)
 }
 
 export default function PaydayScreen() {
-  const params = useLocalSearchParams<{ cycleStart?: string; from?: string }>();
+  const params = useLocalSearchParams<{ cycleStart?: string; from?: string; amount?: string; fromTx?: string }>();
   const { data } = useQuery(`payday:${params.cycleStart ?? 'new'}`, (db) =>
     load(db, params.cycleStart)
   );
   return (
     <>
-      <Stack.Screen options={{ title: 'Payday' }} />
-      {data && <PaydayForm loaded={data} fromOnboarding={params.from === 'onboarding'} />}
+      <Stack.Screen options={{ title: 'My pay' }} />
+      {data && (
+        <PayScreen
+          loaded={data}
+          fromOnboarding={params.from === 'onboarding'}
+          fixedCycle={!!params.cycleStart}
+          prefill={params.amount && params.fromTx ? { amount: params.amount, txId: Number(params.fromTx) } : null}
+        />
+      )}
     </>
   );
 }
 
-function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding: boolean }) {
+/** "How do you get paid?" on top, then the matching form. */
+/** Income just logged with + that the user said is their salary: the plan replaces that entry. */
+type Prefill = { amount: string; txId: number } | null;
+
+function PayScreen({
+  loaded,
+  fromOnboarding,
+  fixedCycle,
+  prefill,
+}: {
+  loaded: Loaded;
+  fromOnboarding: boolean;
+  fixedCycle: boolean;
+  prefill: Prefill;
+}) {
+  const db = useSQLiteContext();
+  const [frequency, setFrequency] = useState<PayFrequency>(loaded.schedule.frequency);
+
+  async function choose(f: PayFrequency) {
+    setFrequency(f);
+    await setPayFrequency(db, f);
+    notifyDataChanged();
+  }
+
+  return (
+    <ScrollView
+      className="flex-1 bg-canvas dark:bg-neutral-950"
+      contentContainerClassName="gap-6 p-5 pb-16"
+      keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets>
+      {/* Editing a past salary plan from the Plan tab: the pay type isn't the question. */}
+      {!fixedCycle && (
+        <Section label="How do you get paid?">
+          <View className="flex-row flex-wrap gap-2">
+            {PAY_FREQUENCIES.map((f) => (
+              <Chip key={f} label={PAY_FREQUENCY_LABEL[f]} selected={f === frequency} onPress={() => choose(f)} />
+            ))}
+          </View>
+          <Text className="text-sm text-muted">{PAY_FREQUENCY_HINT[frequency]}</Text>
+        </Section>
+      )}
+      {isEarned(frequency) && !fixedCycle ? (
+        <EarnedPayForm key={frequency} loaded={loaded} frequency={frequency} fromOnboarding={fromOnboarding} />
+      ) : (
+        <PaydayForm loaded={loaded} fromOnboarding={fromOnboarding} prefill={prefill} />
+      )}
+    </ScrollView>
+  );
+}
+
+function done(fromOnboarding: boolean) {
+  if (fromOnboarding || !router.canGoBack()) router.replace(HOME);
+  else router.back();
+}
+
+const EARNED_COPY: Record<Exclude<PayFrequency, 'monthly'>, { title: string; subtitle: string; amount: string }> = {
+  daily: {
+    title: 'Got paid today?',
+    subtitle: 'Log what you earned. Vault budgets only money you actually have — never tomorrow’s wages.',
+    amount: 'Earned today',
+  },
+  weekly: {
+    title: 'This week’s pay',
+    subtitle: 'Log your pay when it comes. Savings go aside first, the rest is spread over the week.',
+    amount: 'Pay received',
+  },
+  irregular: {
+    title: 'Money came in?',
+    subtitle: 'Log each payment as it arrives. Vault spreads what you’ve earned over the rest of the month.',
+    amount: 'Amount received',
+  },
+};
+
+/** Daily / weekly / irregular: set the split, and log a pay (savings go aside first). */
+function EarnedPayForm({
+  loaded,
+  frequency,
+  fromOnboarding,
+}: {
+  loaded: Loaded;
+  frequency: Exclude<PayFrequency, 'monthly'>;
+  fromOnboarding: boolean;
+}) {
+  const db = useSQLiteContext();
+  const currency = useCurrency();
+  const colors = usePalette();
+  const copy = EARNED_COPY[frequency];
+
+  const [weekday, setWeekday] = useState(loaded.schedule.weekday);
+  const [amountText, setAmountText] = useState('');
+  const [split, setSplit] = useState<Split>(loaded.paySplit);
+  const [moveAside, setMoveAside] = useState(true);
+  const [potId, setPotId] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const incomeCats = loaded.categories.filter((c) => c.type === 'income');
+  const savingCats = loaded.categories.filter((c) => c.type === 'saving');
+  const [incomeCatId, setIncomeCatId] = useState((incomeCats.find((c) => c.name === 'Salary') ?? incomeCats[0])?.id);
+  const savingsCat = savingCats[0];
+
+  const income = parseMoney(amountText) ?? 0;
+  const amounts = splitAmounts(income, split);
+  const saveNow = moveAside && amounts.savings > 0 && savingsCat != null;
+
+  async function pickWeekday(d: number) {
+    setWeekday(d);
+    await setPayWeekday(db, d);
+    notifyDataChanged();
+  }
+
+  async function save() {
+    if (amountText.trim() && !income) return setError('Enter the amount you received, or leave it empty.');
+    if (income && incomeCatId == null) return setError('No income category found.');
+    setSaving(true);
+    try {
+      await setPaySplit(db, split);
+      if (income && incomeCatId != null) {
+        const date = toISODate(new Date());
+        await createTransaction(db, { type: 'income', category_id: incomeCatId, amount: income, note: 'Pay', date });
+        if (saveNow) {
+          await createTransaction(db, {
+            type: 'saving',
+            category_id: savingsCat.id,
+            amount: amounts.savings,
+            note: 'From my pay',
+            date,
+            pot_id: potId,
+          });
+        }
+      }
+      notifyDataChanged();
+      done(fromOnboarding);
+    } catch (e) {
+      setSaving(false);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  return (
+    <>
+      <View className="gap-1">
+        <Text className="text-2xl font-bold text-ink dark:text-neutral-50">{copy.title}</Text>
+        <Text className="text-base text-muted">{copy.subtitle}</Text>
+      </View>
+
+      {frequency === 'weekly' && (
+        <Section label="Payday">
+          <View className="flex-row flex-wrap gap-2">
+            {WEEKDAYS.map((name, d) => (
+              <Chip key={name} label={name.slice(0, 3)} selected={d === weekday} onPress={() => pickWeekday(d)} />
+            ))}
+          </View>
+        </Section>
+      )}
+
+      <Section label={copy.amount}>
+        <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
+          <TextInput
+            defaultValue={amountText}
+            onChangeText={(t) => {
+              setAmountText(t);
+              setError(null);
+            }}
+            placeholder={frequency === 'daily' ? '600' : frequency === 'weekly' ? '4000' : '15000'}
+            keyboardType="decimal-pad"
+            style={{ backgroundColor: colors.field, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, width: '100%' }}
+            textStyle={{ fontSize: 30, fontWeight: '700', color: colors.text }}
+            placeholderTextColor={colors.textMuted}
+          />
+        </Host>
+        {incomeCats.length > 1 && (
+          <View className="flex-row flex-wrap gap-2">
+            {incomeCats.map((c) => (
+              <Chip key={c.id} label={c.name} selected={c.id === incomeCatId} onPress={() => setIncomeCatId(c.id)} />
+            ))}
+          </View>
+        )}
+        {fromOnboarding && (
+          <Text className="text-sm text-muted">
+            Leave it empty if this money is already in the balance you entered — just set your split below.
+          </Text>
+        )}
+      </Section>
+
+      <Section label="Split every pay">
+        <SplitEditor split={split} setSplit={setSplit} amounts={amounts} currency={currency} />
+      </Section>
+
+      {income > 0 && amounts.savings > 0 && (
+        <Section label="Savings">
+          <View className="gap-3 rounded-2xl bg-white card-shadow p-4 dark:bg-neutral-900">
+            <Host matchContents={{ vertical: true }} style={{ width: '100%' }} seedColor={colors.brand}>
+              <Switch
+                label={`Move ${formatMoney(amounts.savings, currency)} aside now`}
+                value={moveAside}
+                onValueChange={setMoveAside}
+              />
+            </Host>
+            {moveAside && <PotPicker value={potId} onChange={setPotId} />}
+          </View>
+        </Section>
+      )}
+
+      <View className="rounded-2xl bg-brand p-4">
+        <Text className="text-sm text-white/80">From now on</Text>
+        <Text className="text-base font-semibold text-white">
+          Each time you log pay (+ → Income), Vault offers to put {split.savings}% aside, and your daily budget grows
+          with what you earn.
+        </Text>
+      </View>
+
+      {error && <Text className="text-sm text-expense">{error}</Text>}
+
+      <AppButton label={income ? 'Save pay' : 'Save'} disabled={saving} onPress={save} />
+      {fromOnboarding && (
+        <Pressable onPress={() => done(true)} className="items-center py-2">
+          <Text className="text-base text-muted">Skip for now</Text>
+        </Pressable>
+      )}
+    </>
+  );
+}
+
+/** Needs / Wants / Savings bar, presets and sliders. */
+function SplitEditor({
+  split,
+  setSplit,
+  amounts,
+  currency,
+}: {
+  split: Split;
+  setSplit: (fn: (s: Split) => Split) => void;
+  amounts: Split;
+  currency: string;
+}) {
+  return (
+    <>
+      <View className="h-4 flex-row overflow-hidden rounded-full">
+        {BUCKETS.map((b) =>
+          split[b] > 0 ? <View key={b} style={{ flex: split[b], backgroundColor: BUCKET_COLOR[b] }} /> : null
+        )}
+      </View>
+
+      <View className="flex-row flex-wrap gap-2">
+        {PRESETS.map((p) => (
+          <Chip
+            key={p.label}
+            label={p.label}
+            selected={p.split.needs === split.needs && p.split.wants === split.wants && p.split.savings === split.savings}
+            onPress={() => setSplit(() => p.split)}
+          />
+        ))}
+      </View>
+
+      {BUCKETS.map((b) => (
+        <View key={b} className="gap-1 rounded-2xl bg-white card-shadow p-4 dark:bg-neutral-900">
+          <View className="flex-row items-baseline justify-between">
+            <View className="flex-row items-center gap-2">
+              <View className="h-3 w-3 rounded-full" style={{ backgroundColor: BUCKET_COLOR[b] }} />
+              <Text className="text-base font-semibold text-ink dark:text-neutral-50">
+                {BUCKET_LABEL[b]} · {split[b]}%
+              </Text>
+            </View>
+            <Text className="text-lg font-bold tabular-nums" style={{ color: BUCKET_COLOR[b] }}>
+              {formatMoney(amounts[b], currency)}
+            </Text>
+          </View>
+          <Host matchContents={{ vertical: true }} style={{ width: '100%' }} seedColor={BUCKET_COLOR[b]}>
+            <Slider value={split[b]} min={0} max={100} step={5} onValueChange={(v) => setSplit((s) => rebalanceSplit(s, b, v))} />
+          </Host>
+        </View>
+      ))}
+    </>
+  );
+}
+
+function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded; fromOnboarding: boolean; prefill?: Prefill }) {
   const db = useSQLiteContext();
   const currency = useCurrency();
   const colors = usePalette();
@@ -100,7 +409,7 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
   const existing = loaded.existing[cycle.start] ?? null;
   const base = existing ?? loaded.latest;
 
-  const [amountText, setAmountText] = useState(base ? minorToInput(base.income) : '');
+  const [amountText, setAmountText] = useState(prefill ? prefill.amount : base ? minorToInput(base.income) : '');
   const [split, setSplit] = useState<Split>(
     base ? { needs: base.needs_pct, wants: base.wants_pct, savings: base.savings_pct } : DEFAULT_SPLIT
   );
@@ -123,17 +432,14 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
     Math.floor((amounts.needs + amounts.wants - bills) / daysBetween(cycle.start, cycle.end) / 100) * 100
   );
 
-  function done() {
-    if (fromOnboarding || !router.canGoBack()) router.replace(HOME);
-    else router.back();
-  }
-
   async function apply() {
     if (!income) return setError('Enter the salary you received.');
     if (!salaryCat) return setError('No income category found.');
     setSaving(true);
     try {
       const now = new Date();
+      // The salary was already logged with + — the plan records it, so drop that entry (no double count).
+      if (prefill) await db.runAsync("DELETE FROM transactions WHERE id = ? AND type = 'income'", prefill.txId);
       await savePaydayPlan(db, {
         cycle,
         income,
@@ -146,7 +452,7 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
       // If this is the salary that was already in the bank balance typed during setup, don't count it twice.
       await reapplySetupBalance(db, income, cycle, cycleFor(now, loaded.paydayDay).start);
       notifyDataChanged();
-      done();
+      done(fromOnboarding);
     } catch (e) {
       setSaving(false);
       setError(e instanceof Error ? e.message : String(e));
@@ -154,11 +460,7 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
   }
 
   return (
-    <ScrollView
-      className="flex-1 bg-canvas dark:bg-neutral-950"
-      contentContainerClassName="gap-6 p-5 pb-16"
-      keyboardShouldPersistTaps="handled"
-      automaticallyAdjustKeyboardInsets>
+    <>
       <View className="gap-1">
         <Text className="text-2xl font-bold text-ink dark:text-neutral-50">
           {existing ? 'Update your plan' : 'Salary arrived?'}
@@ -208,54 +510,7 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
       )}
 
       <Section label="Split">
-        {/* Stacked bar */}
-        <View className="h-4 flex-row overflow-hidden rounded-full">
-          {BUCKETS.map((b) =>
-            split[b] > 0 ? (
-              <View key={b} style={{ flex: split[b], backgroundColor: BUCKET_COLOR[b] }} />
-            ) : null
-          )}
-        </View>
-
-        <View className="flex-row flex-wrap gap-2">
-          {PRESETS.map((p) => (
-            <Chip
-              key={p.label}
-              label={p.label}
-              selected={
-                p.split.needs === split.needs &&
-                p.split.wants === split.wants &&
-                p.split.savings === split.savings
-              }
-              onPress={() => setSplit(p.split)}
-            />
-          ))}
-        </View>
-
-        {BUCKETS.map((b) => (
-          <View key={b} className="gap-1 rounded-2xl bg-white card-shadow p-4 dark:bg-neutral-900">
-            <View className="flex-row items-baseline justify-between">
-              <View className="flex-row items-center gap-2">
-                <View className="h-3 w-3 rounded-full" style={{ backgroundColor: BUCKET_COLOR[b] }} />
-                <Text className="text-base font-semibold text-ink dark:text-neutral-50">
-                  {BUCKET_LABEL[b]} · {split[b]}%
-                </Text>
-              </View>
-              <Text className="text-lg font-bold tabular-nums" style={{ color: BUCKET_COLOR[b] }}>
-                {formatMoney(amounts[b], currency)}
-              </Text>
-            </View>
-            <Host matchContents={{ vertical: true }} style={{ width: '100%' }} seedColor={BUCKET_COLOR[b]}>
-              <Slider
-                value={split[b]}
-                min={0}
-                max={100}
-                step={5}
-                onValueChange={(v) => setSplit((s) => rebalanceSplit(s, b, v))}
-              />
-            </Host>
-          </View>
-        ))}
+        <SplitEditor split={split} setSplit={setSplit} amounts={amounts} currency={currency} />
       </Section>
 
       <Section label="Savings">
@@ -315,11 +570,11 @@ function PaydayForm({ loaded, fromOnboarding }: { loaded: Loaded; fromOnboarding
 
       <AppButton label={existing ? 'Update plan' : 'Apply plan'} disabled={saving} onPress={apply} />
       {fromOnboarding && (
-        <Pressable onPress={done} className="items-center py-2">
+        <Pressable onPress={() => done(true)} className="items-center py-2">
           <Text className="text-base text-muted">I’ll do this on payday</Text>
         </Pressable>
       )}
-    </ScrollView>
+    </>
   );
 }
 

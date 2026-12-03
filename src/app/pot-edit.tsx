@@ -53,7 +53,7 @@ function PotForm({ pot }: { pot: PotView | null }) {
     const potId = pot.id;
     showAlert(
       `Delete ${pot.name}?`,
-      'Savings you put in it stay in your history (just not in a pot). Withdrawals, transfers and corrections for this pot are removed.',
+      'Savings stay in your history. Its withdrawals, transfers and corrections are removed.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -73,11 +73,11 @@ function PotForm({ pot }: { pot: PotView | null }) {
 
   return (
     <>
-      <Stack.Screen options={{ title: pot ? 'Edit pot' : 'New savings pot' }} />
+      <Stack.Screen options={{ title: pot ? 'Edit account' : 'New savings account' }} />
       <ScrollView className="flex-1 bg-canvas" contentContainerClassName="gap-5 p-5 pb-16" keyboardShouldPersistTaps="handled">
         {!pot && (
           <Text className="text-base leading-6 text-muted">
-            A pot is a place where your saved money sits — a bank savings account, cash at home, a wallet app.
+            Where your savings sit — a bank account, cash at home, a wallet app.
           </Text>
         )}
 
@@ -155,8 +155,8 @@ function PotForm({ pot }: { pot: PotView | null }) {
 
         {error && <Text className="text-sm text-expense">{error}</Text>}
 
-        <AppButton label={pot ? 'Save' : 'Create pot'} onPress={save} />
-        {pot && <AppButton label="Delete pot" variant="text" color="#e11d48" onPress={confirmDelete} />}
+        <AppButton label={pot ? 'Save' : 'Create account'} onPress={save} />
+        {pot && <AppButton label="Delete account" variant="text" color="#e11d48" onPress={confirmDelete} />}
       </ScrollView>
     </>
   );

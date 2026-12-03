@@ -9,14 +9,16 @@ import { BucketDonut } from '@/components/charts';
 import { AddFab } from '@/components/fab';
 import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
+import { InfoButton } from '@/components/info-button';
 import { ScreenTitle, SectionTitle, SettingsButton } from '@/components/screen-title';
 import { TransactionRow } from '@/components/transaction-row';
 import { listBillOccurrences } from '@/db/bills-repo';
-import { getBucketTotals, getPlanForCycle } from '@/db/plan-repo';
+import { getBucketTotals, getPeriodPlan } from '@/db/plan-repo';
 import { getCategoryBreakdown, getTotals, listTransactions } from '@/db/repo';
 import { useQuery } from '@/db/store';
 import { BUCKETS, BUCKET_LABEL } from '@/db/types';
 import { dailyAllowance, daysLeft, formatCycle, savingsRate, splitAmounts } from '@/domain/budget';
+import { budgetDays, isEarned, payWords } from '@/domain/pay';
 import { useCurrency } from '@/hooks/use-currency';
 import { useCycle } from '@/hooks/use-cycle';
 import { categoryStyle } from '@/lib/category-style';
@@ -28,11 +30,13 @@ export default function PlanScreen() {
   const currency = useCurrency();
   const colors = usePalette();
   const [offset, setOffset] = useState(0);
-  const { cycle, isCurrent } = useCycle(offset);
+  const { cycle, isCurrent, schedule } = useCycle(offset);
+  const earned = isEarned(schedule.frequency);
+  const words = payWords(schedule.frequency);
   const key = `${cycle.start}:${cycle.end}`;
   const today = toISODate(new Date());
 
-  const { data: plan } = useQuery(`plan:${cycle.start}`, (db) => getPlanForCycle(db, cycle.start));
+  const { data: plan } = useQuery(`plan:${schedule.frequency}:${cycle.start}`, (db) => getPeriodPlan(db, cycle, schedule));
   const { data: buckets } = useQuery(`buckets:${key}`, (db) => getBucketTotals(db, cycle));
   const { data: totals } = useQuery(`totals:${key}`, (db) => getTotals(db, { from: cycle.start, to: cycle.end }));
   const { data: allTime } = useQuery('totals:all', (db) => getTotals(db));
@@ -50,7 +54,13 @@ export default function PlanScreen() {
   const left = daysLeft(cycle, today);
   const leftToSpend = planned ? planned.needs + planned.wants - spent.needs - spent.wants - unpaidBills : 0;
   const perDay = planned
-    ? dailyAllowance({ plan: planned, spentNeeds: spent.needs, spentWants: spent.wants, daysLeft: left, reserved: unpaidBills })
+    ? dailyAllowance({
+        plan: planned,
+        spentNeeds: spent.needs,
+        spentWants: spent.wants,
+        daysLeft: budgetDays(schedule, cycle, today),
+        reserved: unpaidBills,
+      })
     : 0;
   const topSpend = breakdown?.slice(0, 5) ?? [];
   const maxSpend = topSpend[0]?.total ?? 1;
@@ -70,21 +80,21 @@ export default function PlanScreen() {
           <Pressable
             hitSlop={8}
             onPress={() => setOffset((o) => o - 1)}
-            accessibilityLabel="Previous cycle"
+            accessibilityLabel={`Previous ${words.period}`}
             className="h-9 w-9 items-center justify-center rounded-full active:bg-brand-soft">
             <Icon name="chevron_left" size={24} color={colors.brand} />
           </Pressable>
           <View className="items-center">
             <Text className="text-base font-semibold text-ink dark:text-neutral-100">{formatCycle(cycle)}</Text>
             <Text className="text-xs text-muted">
-              {isCurrent ? `${left} ${left === 1 ? 'day' : 'days'} left` : 'Past cycle'}
+              {isCurrent ? `${left} ${left === 1 ? 'day' : 'days'} left` : `Past ${words.period}`}
             </Text>
           </View>
           <Pressable
             hitSlop={8}
             disabled={isCurrent}
             onPress={() => setOffset((o) => o + 1)}
-            accessibilityLabel="Next cycle"
+            accessibilityLabel={`Next ${words.period}`}
             className="h-9 w-9 items-center justify-center rounded-full active:bg-brand-soft">
             <Icon name="chevron_right" size={24} color={isCurrent ? '#d4d4d8' : colors.brand} />
           </Pressable>
@@ -93,10 +103,20 @@ export default function PlanScreen() {
         {/* Plan hero with plan vs actual */}
         {plan && planned ? (
           <Card
-            onPress={() => router.push({ pathname: '/payday', params: { cycleStart: cycle.start } })}
+            onPress={() =>
+              earned ? router.push('/payday') : router.push({ pathname: '/payday', params: { cycleStart: cycle.start } })
+            }
             className="mx-5 gap-1 p-5">
             <View className="flex-row items-center justify-between">
-              <Text className="text-sm font-medium text-muted">Left to spend this cycle</Text>
+              <View className="flex-row items-center gap-1.5">
+                <Text className="text-sm font-medium text-muted">
+                  {earned ? `Left from what you earned this ${words.period}` : 'Left to spend this month'}
+                </Text>
+                <InfoButton
+                  title="Needs, Wants & Savings"
+                  text="Needs: rent, food, bills, travel. Wants: eating out, shopping, fun. Savings: money you put aside first."
+                />
+              </View>
               <Icon name="edit" size={18} color={colors.textMuted} />
             </View>
             <Text
@@ -106,8 +126,13 @@ export default function PlanScreen() {
             </Text>
             {isCurrent && left > 0 && (
               <Text className="text-base font-semibold text-brand">
-                {formatMoney(perDay, currency)} / day for {left} {left === 1 ? 'day' : 'days'}
+                {schedule.frequency === 'daily'
+                  ? `${formatMoney(perDay, currency)} to spend today`
+                  : `${formatMoney(perDay, currency)} / day for ${left} ${left === 1 ? 'day' : 'days'}`}
               </Text>
+            )}
+            {earned && (
+              <Text className="text-sm text-muted">From {formatMoney(plan.income, currency)} earned so far</Text>
             )}
             {unpaidBills > 0 && (
               <Text className="text-sm text-muted">after setting aside {formatMoney(unpaidBills, currency)} for bills</Text>
@@ -148,15 +173,21 @@ export default function PlanScreen() {
             <View className="h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft">
               <Icon name="payments" size={26} color={colors.brand} />
             </View>
-            <Text className="text-xl font-bold text-ink dark:text-neutral-50">Salary arrived?</Text>
-            <Text className="text-base text-muted">
-              Split it into Needs, Wants and Savings before you spend anything. Takes a minute.
+            <Text className="text-xl font-bold text-ink dark:text-neutral-50">
+              {earned ? `No ${words.pay} logged this ${words.period} yet` : 'Salary arrived?'}
             </Text>
-            <Text className="mt-1 text-base font-semibold text-brand">Plan my salary →</Text>
+            <Text className="text-base text-muted">
+              {earned
+                ? 'Log what you earn and Vault splits it into Needs, Wants and Savings — savings first.'
+                : 'Split it into Needs, Wants and Savings before you spend anything. Takes a minute.'}
+            </Text>
+            <Text className="mt-1 text-base font-semibold text-brand">{words.planCta} →</Text>
           </Card>
         ) : plan === null ? (
           <Card className="mx-5 p-5">
-            <Text className="text-base text-muted">No payday plan for this cycle.</Text>
+            <Text className="text-base text-muted">
+              {earned ? `No ${words.pay} logged this ${words.period}.` : 'No salary plan for this month.'}
+            </Text>
           </Card>
         ) : null}
 
@@ -184,7 +215,8 @@ export default function PlanScreen() {
         {/* Bills this cycle */}
         <View>
           <SectionTitle
-            title="Bills this cycle"
+            title={`Bills this ${words.period}`}
+            info="Regular payments like rent, EMIs and recharges. Vault keeps money aside for them so your daily budget is real."
             right={
               <Pressable hitSlop={8} onPress={() => router.push('/bills')}>
                 <Text className="text-sm font-semibold text-brand">{bills?.length ? 'Manage' : 'Add bills'}</Text>
@@ -193,13 +225,10 @@ export default function PlanScreen() {
           />
           <Card className="mx-5 overflow-hidden">
             {bills && bills.length === 0 ? (
-              <Pressable onPress={() => router.push('/bill')} className="flex-row items-center gap-3 p-4 active:opacity-70">
-                <View className="h-11 w-11 items-center justify-center rounded-2xl bg-needs/10">
-                  <Icon name="receipt_long" size={22} color={BUCKET_COLOR.needs} />
-                </View>
-                <Text className="flex-1 text-sm text-muted">
-                  Add rent, EMIs and recharges so they’re set aside and you never miss a due date.
-                </Text>
+              <Pressable onPress={() => router.push('/bill')} className="flex-row items-center gap-3 px-4 py-3.5 active:opacity-70">
+                <Icon name="receipt_long" size={20} color={colors.brand} />
+                <Text className="flex-1 text-sm font-semibold text-brand">Add your first bill</Text>
+                <Icon name="chevron_right" size={18} color={colors.brand} />
               </Pressable>
             ) : (
               bills?.map((occ) => <BillRow key={`${occ.bill.id}:${occ.dueDate}`} occ={occ} currency={currency} />)
@@ -224,7 +253,7 @@ export default function PlanScreen() {
         {/* Top spending */}
         {topSpend.length > 0 && (
           <View>
-            <SectionTitle title="Spending by category" />
+            <SectionTitle title="Spending by category" info="Where your money went this period, biggest first." />
             <Card className="mx-5 gap-4 p-4">
               {topSpend.map((c) => {
                 const cs = categoryStyle(c.name, 'expense');
@@ -268,7 +297,7 @@ export default function PlanScreen() {
           />
           <Card className="mx-5 overflow-hidden">
             {recent && recent.length === 0 && (
-              <Text className="p-5 text-center text-muted">No transactions yet. Start by planning your salary.</Text>
+              <Text className="p-5 text-center text-muted">No transactions yet. Start by logging what you earn.</Text>
             )}
             {recent?.map((tx) => <TransactionRow key={tx.id} tx={tx} currency={currency} />)}
           </Card>

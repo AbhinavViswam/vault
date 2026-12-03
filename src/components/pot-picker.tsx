@@ -18,7 +18,7 @@ export function PotPicker({ value, onChange }: { value: number | null; onChange:
         {pots.map((p) => (
           <Chip key={p.id} label={`${p.emoji} ${p.name}`} selected={value === p.id} onPress={() => onChange(p.id)} />
         ))}
-        <Chip label="+ New pot" selected={false} onPress={() => router.push('/pot-edit')} />
+        <Chip label="+ New account" selected={false} onPress={() => router.push('/pot-edit')} />
       </View>
     </View>
   );

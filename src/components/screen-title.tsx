@@ -6,6 +6,7 @@ import { usePalette } from '@/lib/palette';
 
 import { CARD_SHADOW } from './card';
 import { Icon } from './icon';
+import { InfoButton } from './info-button';
 
 export function ScreenTitle({ title, subtitle, right }: { title: string; subtitle?: string; right?: ReactNode }) {
   return (
@@ -19,10 +20,14 @@ export function ScreenTitle({ title, subtitle, right }: { title: string; subtitl
   );
 }
 
-export function SectionTitle({ title, right }: { title: string; right?: ReactNode }) {
+/** Section heading; pass `info` for a ⓘ that explains the section in a short popup. */
+export function SectionTitle({ title, right, info }: { title: string; right?: ReactNode; info?: string }) {
   return (
     <View className="flex-row items-center justify-between px-5 pb-2 pt-2">
-      <Text className="text-base font-bold text-ink dark:text-neutral-100">{title}</Text>
+      <View className="flex-row items-center gap-1.5">
+        <Text className="text-base font-bold text-ink dark:text-neutral-100">{title}</Text>
+        {info && <InfoButton title={title} text={info} />}
+      </View>
       {right}
     </View>
   );

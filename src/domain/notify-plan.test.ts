@@ -76,6 +76,33 @@ describe('planNotifications', () => {
     expect(list.find((n) => n.id === 'summary-2026-12-31')?.body).toContain('20%');
   });
 
+  it('daily wages: no payday messages, but still a month-end summary about earnings', () => {
+    const list = planNotifications(
+      input({
+        now: new Date(2026, 11, 31, 7),
+        today: '2026-12-31',
+        daysLeft: 1,
+        nextPayday: null,
+        payFrequency: 'daily',
+        cycleSaved: 500_000,
+        cycleIncome: 2_500_000,
+      })
+    );
+    expect(ids(list).some((id) => id.startsWith('payday-') || id.startsWith('lastdays-'))).toBe(false);
+    const summary = list.find((n) => n.id === 'summary-2026-12-31');
+    expect(summary?.body).toContain('20% of your earnings');
+    expect(list.map((n) => `${n.title} ${n.body}`).join(' ')).not.toMatch(/salary|to payday/i);
+  });
+
+  it('weekly pay: a payday nudge to log pay, no "3 days to payday"', () => {
+    const list = planNotifications(
+      input({ nextPayday: '2026-12-04', payFrequency: 'weekly', cycle: { start: '2026-11-27', end: '2026-12-03' }, daysLeft: 2 })
+    );
+    const payday = list.find((n) => n.id === 'payday-2026-12-04');
+    expect(payday?.body).toMatch(/this week’s pay/);
+    expect(ids(list).some((id) => id.startsWith('lastdays-') || id.startsWith('summary-'))).toBe(false);
+  });
+
   it('flags a category running hot', () => {
     const list = planNotifications(
       input({ categories: [{ name: 'Food', total: 300_000 }], prevCategories: [{ name: 'Food', total: 150_000 }] })

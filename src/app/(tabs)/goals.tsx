@@ -4,6 +4,10 @@ import { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { AppButton } from '@/components/button';
+import { InfoButton } from '@/components/info-button';
+import { getFirstLogDate } from '@/db/checklist-repo';
+import { daysBetween } from '@/domain/budget';
 import { Card } from '@/components/card';
 import { ChoiceSheet } from '@/components/list';
 import { assignUnassigned, listPots, unassignedSavings, type PotView } from '@/db/pots-repo';
@@ -33,6 +37,7 @@ export default function SavingsScreen() {
 
   const { data: worth } = useQuery(`networth:${toISODate(new Date())}`, getNetWorth);
   const { data: monthly } = useQuery('savings:monthly', listMonthlySavings);
+  const { data: firstLog } = useQuery('firstLogDate', getFirstLogDate);
   const { data: pots } = useQuery(`pots:${toISODate(new Date())}`, (db) => listPots(db));
   const { data: unassigned } = useQuery('pots:unassigned', unassignedSavings);
   const tabBarHeight = useFloatingBarHeight();
@@ -48,7 +53,13 @@ export default function SavingsScreen() {
         {worth && (
           <Card className="mx-5 gap-4 p-5">
             <View>
-              <Text className="text-sm font-medium text-muted">Total money</Text>
+              <View className="flex-row items-center gap-1.5">
+                <Text className="text-sm font-medium text-muted">Total money</Text>
+                <InfoButton
+                  title="Total money"
+                  text="Everything you have: spending money + savings + investments. Tap Spending money to see how it’s worked out."
+                />
+              </View>
               <Text className="text-4xl font-bold tabular-nums text-ink">
                 {worth.total < 0 ? '−' : ''}
                 {formatMoney(Math.abs(worth.total), currency)}
@@ -63,7 +74,7 @@ export default function SavingsScreen() {
             <View className="flex-row gap-2">
               <MiniStat
                 icon="account_balance_wallet"
-                label="In hand"
+                label="Spending money"
                 value={`${worth.inHand < 0 ? '−' : ''}${formatCompact(Math.abs(worth.inHand), currency)}`}
                 color={TYPE_COLOR.income}
                 onPress={() => router.push('/balance')}
@@ -87,6 +98,11 @@ export default function SavingsScreen() {
                 </Text>
               </Pressable>
             )}
+            <AppButton
+              label="Put money into savings"
+              icon="savings"
+              onPress={() => router.push({ pathname: '/transaction', params: { type: 'saving' } })}
+            />
           </Card>
         )}
 
@@ -94,7 +110,7 @@ export default function SavingsScreen() {
         {pots && unassigned && <PotsSection pots={pots} unassigned={unassigned.total} currency={currency} />}
 
         {/* Growth */}
-        {monthly && monthly.length > 0 && (
+        {monthly && monthly.length > 0 && firstLog && daysBetween(firstLog, toISODate(new Date())) >= 7 && (
           <Card className="mx-5 gap-2 p-4">
             <Text className="text-base font-bold text-ink dark:text-neutral-50">Savings over time</Text>
             <GrowthLine
@@ -113,15 +129,12 @@ export default function SavingsScreen() {
 
         {/* Goals */}
         <View className="gap-3">
-          <SectionTitle title="Goals" right={<AddLink label="New goal" onPress={() => router.push('/goal')} />} />
+          <SectionTitle
+            title="Goals"
+            info="Something you’re saving for — a trip, a bike, an emergency fund — with a target amount."
+            right={<AddLink label="New goal" onPress={() => router.push('/goal')} />} />
           {goals && goals.length === 0 && (
-            <EmptyCard
-              icon="flag"
-              title="Save for something you want"
-              text="A trip, a bike, an emergency fund. Give it a target and watch it fill up every payday."
-              action="Create a goal"
-              onPress={() => router.push('/goal')}
-            />
+            <EmptyCard icon="flag" label="Add your first goal" onPress={() => router.push('/goal')} />
           )}
           {goals?.map((g) => <GoalCard key={g.id} goal={g} currency={currency} />)}
         </View>
@@ -130,16 +143,11 @@ export default function SavingsScreen() {
         <View className="gap-3">
           <SectionTitle
             title="Investments"
+            info="FDs, RDs, PPF, mutual funds, gold. Vault shows what they’re worth today."
             right={<AddLink label="Add" onPress={() => router.push('/investment-edit')} />}
           />
           {investments && investments.length === 0 && (
-            <EmptyCard
-              icon="account_balance"
-              title="Track FDs, RDs, PPF & funds"
-              text="Add the amount and interest rate — Vault shows what it’s worth today and what you’ll get at maturity."
-              action="Add an investment"
-              onPress={() => router.push('/investment-edit')}
-            />
+            <EmptyCard icon="account_balance" label="Add your first investment" onPress={() => router.push('/investment-edit')} />
           )}
           {investments && investments.length > 0 && (
             <Card className="mx-5 overflow-hidden">
@@ -199,28 +207,14 @@ function AddLink({ label, onPress }: { label: string; onPress: () => void }) {
   );
 }
 
-function EmptyCard({
-  icon,
-  title,
-  text,
-  action,
-  onPress,
-}: {
-  icon: IconName;
-  title: string;
-  text: string;
-  action: string;
-  onPress: () => void;
-}) {
+/** Empty section: one small line — the ⓘ on the section title explains what it's for. */
+function EmptyCard({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
   const colors = usePalette();
   return (
-    <Card onPress={onPress} className="mx-5 gap-2 p-5">
-      <View className="h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft dark:bg-brand/25">
-        <Icon name={icon} size={26} color={colors.brand} />
-      </View>
-      <Text className="text-lg font-bold text-ink dark:text-neutral-50">{title}</Text>
-      <Text className="text-sm text-muted">{text}</Text>
-      <Text className="mt-1 text-base font-semibold text-brand">{action} →</Text>
+    <Card onPress={onPress} className="mx-5 flex-row items-center gap-3 px-4 py-3.5">
+      <Icon name={icon} size={20} color={colors.brand} />
+      <Text className="flex-1 text-sm font-semibold text-brand">{label}</Text>
+      <Icon name="chevron_right" size={18} color={colors.brand} />
     </Card>
   );
 }
@@ -336,15 +330,12 @@ function PotsSection({ pots, unassigned, currency }: { pots: PotView[]; unassign
   const [assigning, setAssigning] = useState(false);
   return (
     <View className="gap-3">
-      <SectionTitle title="Where it’s kept" right={<AddLink label="New pot" onPress={() => router.push('/pot-edit')} />} />
+      <SectionTitle
+        title="Where it’s kept"
+        info="Your savings accounts — a bank account, cash at home, a wallet app. Update to the real balance any time."
+        right={<AddLink label="New account" onPress={() => router.push('/pot-edit')} />} />
       {pots.length === 0 ? (
-        <EmptyCard
-          icon="savings"
-          title="Where is your saved money?"
-          text="Add pots like “SBI savings”, “Cash at home” or “Slice” to see how much is in each — with interest if it earns any."
-          action="Add a pot"
-          onPress={() => router.push('/pot-edit')}
-        />
+        <EmptyCard icon="savings" label="Add your first savings account" onPress={() => router.push('/pot-edit')} />
       ) : (
         <Card className="mx-5 overflow-hidden">
           {pots.map((p, i) => (
@@ -374,7 +365,7 @@ function PotsSection({ pots, unassigned, currency }: { pots: PotView[]; unassign
           className="mx-5 flex-row items-center gap-3 rounded-2xl border border-dashed border-neutral-300 p-4 active:opacity-70 dark:border-neutral-700">
           <Icon name="move_down" size={22} color={colors.brand} />
           <Text className="flex-1 text-sm text-muted">
-            {formatMoney(unassigned, currency)} of savings isn’t in a pot yet
+            {formatMoney(unassigned, currency)} of savings isn’t in an account yet
           </Text>
           <Text className="text-sm font-semibold text-brand">Assign</Text>
         </Pressable>

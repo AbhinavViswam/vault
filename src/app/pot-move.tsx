@@ -19,7 +19,7 @@ type Mode = 'add' | 'withdraw' | 'transfer' | 'set';
 const TITLES: Record<Mode, string> = {
   add: 'Add money',
   withdraw: 'Withdraw',
-  transfer: 'Move to another pot',
+  transfer: 'Move to another account',
   set: 'Correct balance',
 };
 
@@ -71,7 +71,7 @@ export default function PotMoveScreen() {
 
   const hint: Record<Mode, string> = {
     add: `Puts money aside into ${pot.emoji} ${pot.name}. It counts as savings this month.`,
-    withdraw: `Takes money out of ${pot.emoji} ${pot.name} back to “In hand” so you can spend it. It isn’t counted as income.`,
+    withdraw: `Takes money out of ${pot.emoji} ${pot.name} back to your spending money. It isn’t counted as income.`,
     transfer: `Moves money from ${pot.emoji} ${pot.name} to another pot. Your total savings stay the same.`,
     set: `Vault thinks ${pot.emoji} ${pot.name} has ${fmt(balance)}. Type what your bank or app really shows — interest and anything you missed get fixed.`,
   };
@@ -117,7 +117,7 @@ export default function PotMoveScreen() {
           <View className="gap-2">
             <Text className="text-sm font-semibold uppercase tracking-wide text-muted">Move to</Text>
             {others.length === 0 ? (
-              <Text className="text-sm text-muted">Create another pot first.</Text>
+              <Text className="text-sm text-muted">Create another account first.</Text>
             ) : (
               <View className="flex-row flex-wrap gap-2">
                 {others.map((p) => (
@@ -136,7 +136,7 @@ export default function PotMoveScreen() {
             mode === 'set'
               ? 'Save balance'
               : amount
-                ? `${TITLES[mode] === 'Move to another pot' ? 'Move' : TITLES[mode]} ${fmt(amount)}`
+                ? `${TITLES[mode] === 'Move to another account' ? 'Move' : TITLES[mode]} ${fmt(amount)}`
                 : TITLES[mode]
           }
           onPress={save}

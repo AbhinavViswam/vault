@@ -95,7 +95,7 @@ export default function InvestmentScreen() {
 
     showAlert(
       `Delete “${inv!.name}”?`,
-      'Also remove the savings, pot withdrawal, or interest entries it created?',
+      'Also remove the savings, account withdrawal or interest entries it created?',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Keep history', onPress: () => runDelete(false) },
@@ -105,7 +105,7 @@ export default function InvestmentScreen() {
   }
 
   function confirmRemoveTopUp(topUpId: number, amount: number) {
-    showAlert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or pot withdrawal it made — as if it never happened.', [
+    showAlert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or account withdrawal it made — as if it never happened.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',

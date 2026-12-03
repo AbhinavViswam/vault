@@ -28,9 +28,10 @@ import { TYPE_CLASSES, TYPE_COLOR, usePalette } from '@/lib/palette';
 import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 import { PotPicker } from '@/components/pot-picker';
+import { afterIncomeLogged } from '@/pay/after-income';
 
 export default function TransactionScreen() {
-  const params = useLocalSearchParams<{ id?: string; type?: TxType }>();
+  const params = useLocalSearchParams<{ id?: string; type?: TxType; amount?: string }>();
   const id = params.id ? Number(params.id) : undefined;
 
   const { data: existing } = useQuery(`tx:${id ?? 'new'}`, (db) =>
@@ -52,6 +53,7 @@ export default function TransactionScreen() {
           goals={goals}
           categories={categories}
           initialType={existing?.type ?? params.type ?? 'expense'}
+          initialAmount={params.amount}
         />
       )}
     </>
@@ -63,11 +65,14 @@ function TransactionForm({
   categories,
   goals,
   initialType,
+  initialAmount,
 }: {
   existing: TransactionWithCategory | null;
   categories: Category[];
   goals: GoalWithSaved[];
   initialType: TxType;
+  /** Pre-filled amount (in rupees) for a new entry, e.g. from the "save part of your pay" prompt. */
+  initialAmount?: string;
 }) {
   const db = useSQLiteContext();
   const colors = usePalette();
@@ -76,7 +81,7 @@ function TransactionForm({
   const [goalId, setGoalId] = useState<number | null>(existing?.goal_id ?? null);
   const [potId, setPotId] = useState<number | null>(existing?.pot_id ?? null);
   const [categoryId, setCategoryId] = useState<number | undefined>(existing?.category_id);
-  const [amountText, setAmountText] = useState(existing ? minorToInput(existing.amount) : '');
+  const [amountText, setAmountText] = useState(existing ? minorToInput(existing.amount) : (initialAmount ?? ''));
   const [note, setNote] = useState(existing?.note ?? '');
   const [date, setDate] = useState(existing?.date ?? toISODate(new Date()));
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -101,10 +106,12 @@ function TransactionForm({
         goal_id: goalId,
         pot_id: type === 'saving' ? potId : null,
       };
+      let newId: number | null = null;
       if (existing) await updateTransaction(db, existing.id, input);
-      else await createTransaction(db, input);
+      else newId = await createTransaction(db, input);
       notifyDataChanged();
       router.back();
+      if (newId !== null && type === 'income') afterIncomeLogged(db, { id: newId, amount, date });
     } catch (e) {
       setSaving(false);
       setError(e instanceof Error ? e.message : String(e));

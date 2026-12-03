@@ -21,6 +21,9 @@ function snap(overrides: Partial<Snapshot> = {}): Snapshot {
     cycleDays: 30,
     daysElapsed: 10,
     daysLeft: 21,
+    budgetDays: 21,
+    payFrequency: 'monthly',
+    nextPayday: '2026-12-31',
     plan: { needs: 1_500_000, wants: 900_000, savings: 600_000 },
     planIncome: 3_000_000,
     spent: { needs: 500_000, wants: 300_000, savings: 600_000 },
@@ -169,4 +172,22 @@ it('detectIntent', () => {
   expect(detectIntent('where is my money going')).toBe('spending');
   expect(detectIntent('when is rent due')).toBe('bills');
   expect(detectIntent('hello')).toBe('help');
+});
+
+describe('daily wages', () => {
+  const daily = (o: Partial<Snapshot> = {}) =>
+    snap({ payFrequency: 'daily', nextPayday: null, budgetDays: 1, ...o });
+
+  it('asks to log earnings instead of planning a salary', () => {
+    const a = howAmIDoing(daily({ plan: null, planIncome: null }), fmt);
+    expect(a.lines.join(' ')).toMatch(/logged any earnings this month/);
+    expect(a.lines.join(' ')).not.toMatch(/salary/);
+  });
+
+  it('never talks about payday', () => {
+    const a = howAmIDoing(daily(), fmt);
+    expect(a.lines.join(' ')).not.toMatch(/payday/i);
+    const b = canIBuy(daily(), 5_000_000, 'phone', fmt);
+    expect(b.lines.join(' ')).not.toMatch(/payday/i);
+  });
 });

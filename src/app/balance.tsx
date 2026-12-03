@@ -47,7 +47,7 @@ function BalanceForm({ worth }: { worth: Worth }) {
     ['− Put in Savings', fmt(totals.saving)],
   ];
   const returned = worth.inHandFromLogs - (totals.income - totals.expense - totals.saving);
-  if (returned > 0) rows.push(['+ Taken out of pots / closed investments', fmt(returned)]);
+  if (returned > 0) rows.push(['+ Taken out of accounts / closed investments', fmt(returned)]);
 
   return (
     <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-5 p-5" keyboardShouldPersistTaps="handled">
@@ -80,7 +80,7 @@ function BalanceForm({ worth }: { worth: Worth }) {
       <AppButton label="Save" onPress={save} />
 
       <Card className="gap-2.5 p-4">
-        <Text className="text-base font-bold text-ink">How “In hand” is worked out</Text>
+        <Text className="text-base font-bold text-ink">How “Spending money” is worked out</Text>
         {rows.map(([label, value]) => (
           <View key={label} className="flex-row justify-between">
             <Text className="text-sm text-muted">{label}</Text>
@@ -88,7 +88,7 @@ function BalanceForm({ worth }: { worth: Worth }) {
           </View>
         ))}
         <View className="mt-1 flex-row justify-between border-t border-neutral-100 pt-2.5 dark:border-neutral-800">
-          <Text className="text-sm font-bold text-ink">In hand now</Text>
+          <Text className="text-sm font-bold text-ink">Spending money now</Text>
           <Text className={`text-sm font-bold tabular-nums ${worth.inHand < 0 ? 'text-expense' : 'text-ink'}`}>
             {worth.inHand < 0 ? '−' : ''}
             {fmt(Math.abs(worth.inHand))}

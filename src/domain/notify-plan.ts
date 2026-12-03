@@ -35,8 +35,10 @@ export type PlanInput = {
   cycle: { start: string; end: string };
   /** Days left in the cycle including today. */
   daysLeft: number;
-  /** First day of the next cycle (payday). */
-  nextPayday: string;
+  /** First day of the next cycle (payday), or null for daily/irregular pay. */
+  nextPayday: string | null;
+  /** How the user gets paid (missing = monthly salary). */
+  payFrequency?: 'monthly' | 'weekly' | 'daily' | 'irregular';
   todayBudget: number | null;
   todayLeft: number | null;
   spentToday: number;
@@ -111,7 +113,9 @@ export function planNotifications(input: PlanInput): Planned[] {
       body: savedYesterday
         ? `Today you’ve got ${fmt(budget)}. Keep the streak of good decisions going.`
         : day === today
-          ? `${plural(input.daysLeft, 'day')} to payday. Spend it like you mean it — but not all of it 😉`
+          ? input.nextPayday
+            ? `${plural(input.daysLeft, 'day')} to payday. Spend it like you mean it — but not all of it 😉`
+            : 'That’s from what you’ve earned so far. Spend it like you mean it — but not all of it 😉'
           : 'Fresh day, fresh budget. Your future self is watching 👀',
       url: '/',
     });
@@ -182,19 +186,23 @@ export function planNotifications(input: PlanInput): Planned[] {
   if (groups.money) {
     for (const day of [today, tomorrow, addDays(today, 2)]) {
       if (isPayday(day)) {
+        const weekly = input.payFrequency === 'weekly';
         out.push({
           id: `payday-${day}`,
           group: 'money',
           priority: 5,
           at: at(day, 9),
           title: 'Payday! 💰 Before you do anything silly…',
-          body: 'Plan your salary first: savings go aside before the shopping cart wakes up.',
+          body: weekly
+            ? 'Log this week’s pay first — Vault puts your savings aside before the shopping cart wakes up.'
+            : 'Plan your salary first: savings go aside before the shopping cart wakes up.',
           url: '/payday',
         });
       }
     }
-    const lastDays = addDays(input.nextPayday, -3);
-    if ((lastDays === today || lastDays === tomorrow) && input.todayLeft !== null) {
+    // "3 days to payday" only makes sense for a monthly salary.
+    const lastDays = input.nextPayday && (input.payFrequency ?? 'monthly') === 'monthly' ? addDays(input.nextPayday, -3) : null;
+    if (lastDays && (lastDays === today || lastDays === tomorrow) && input.todayLeft !== null) {
       const left = input.plan ? Math.max(0, input.plan.needs + input.plan.wants - input.spent.needs - input.spent.wants) : null;
       out.push({
         id: `lastdays-${lastDays}`,
@@ -298,7 +306,7 @@ export function planNotifications(input: PlanInput): Planned[] {
           title: input.sync.connected ? 'Weekly Google Drive backup ☁️' : 'Back up Vault to Google Drive ☁️',
           body: input.sync.connected
             ? 'Time for your weekly backup check. Open Settings and tap Sync now so nothing gets lost.'
-            : 'Keep your budget, pots & FDs safe if you lose or switch your phone. Connect Google Drive in Settings.',
+            : 'Keep your budget, savings & FDs safe if you lose or switch your phone. Connect Google Drive in Settings.',
           url: '/settings',
         });
       }
@@ -336,8 +344,11 @@ export function planNotifications(input: PlanInput): Planned[] {
         url: '/week',
       });
     }
-    const eve = addDays(input.nextPayday, -1);
-    if (eve === today || eve === tomorrow) {
+    // Month-end summary: the eve of a salary payday, or the last day of the month for daily/irregular
+    // pay. Weekly pay has no monthly summary (the Sunday recap covers it).
+    const salary = (input.payFrequency ?? 'monthly') === 'monthly';
+    const eve = input.payFrequency === 'weekly' ? null : input.nextPayday ? addDays(input.nextPayday, -1) : input.cycle.end;
+    if (eve && (eve === today || eve === tomorrow)) {
       const rate = input.cycleIncome ? pct(input.cycleSaved, input.cycleIncome) : null;
       out.push({
         id: `summary-${eve}`,
@@ -347,8 +358,10 @@ export function planNotifications(input: PlanInput): Planned[] {
         title: input.cycleSaved > 0 ? `You saved ${fmt(input.cycleSaved)} this month 🎉` : 'Month’s almost done 📅',
         body:
           input.cycleSaved > 0
-            ? `${rate !== null ? `That’s ${rate}% of your salary. ` : ''}Go see your savings grow — you earned the flex.`
-            : 'Payday is tomorrow. Take a peek at where it all went before the new month starts.',
+            ? `${rate !== null ? `That’s ${rate}% of your ${salary ? 'salary' : 'earnings'}. ` : ''}Go see your savings grow — you earned the flex.`
+            : salary
+              ? 'Payday is tomorrow. Take a peek at where it all went before the new month starts.'
+              : 'New month tomorrow. Take a peek at where it all went.',
         url: '/goals',
       });
     }

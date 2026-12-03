@@ -1,15 +1,27 @@
-import { DEFAULT_PAYDAY_DAY, getPaydayDay } from '@/db/plan-repo';
+import { DEFAULT_PAYDAY_DAY, getPaySchedule } from '@/db/plan-repo';
 import { useQuery } from '@/db/store';
-import { cycleFor, shiftCycle } from '@/domain/budget';
+import { periodFor, shiftPeriod, type PaySchedule } from '@/domain/pay';
 
-export function usePaydayDay() {
-  const { data } = useQuery('setting:paydayDay', getPaydayDay);
-  return data ?? DEFAULT_PAYDAY_DAY;
+const DEFAULT_SCHEDULE: PaySchedule = { frequency: 'monthly', paydayDay: DEFAULT_PAYDAY_DAY, weekday: 5 };
+
+/** How the user gets paid (frequency, payday, weekday). */
+export function usePaySchedule() {
+  const { data } = useQuery('setting:paySchedule', getPaySchedule);
+  return data ?? DEFAULT_SCHEDULE;
 }
 
-/** The pay cycle `offset` cycles from today's (0 = current, −1 = previous). */
+export function usePaydayDay() {
+  return usePaySchedule().paydayDay;
+}
+
+/** The budget period `offset` periods from today's (0 = current, −1 = previous). */
 export function useCycle(offset = 0) {
-  const paydayDay = usePaydayDay();
-  const current = cycleFor(new Date(), paydayDay);
-  return { cycle: shiftCycle(current, offset, paydayDay), paydayDay, isCurrent: offset === 0 };
+  const schedule = usePaySchedule();
+  const current = periodFor(new Date(), schedule);
+  return {
+    cycle: shiftPeriod(current, offset, schedule),
+    schedule,
+    paydayDay: schedule.paydayDay,
+    isCurrent: offset === 0,
+  };
 }

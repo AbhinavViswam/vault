@@ -11,11 +11,13 @@ import { Card } from '@/components/card';
 import { Icon, type IconName } from '@/components/icon';
 import { listInvestments } from '@/db/investments-repo';
 import { setSetupBalance } from '@/db/net-worth-repo';
-import { setPaydayDay } from '@/db/plan-repo';
+import { setPaydayDay, setPayFrequency, setPayWeekday } from '@/db/plan-repo';
 import { addPotMove, listPots, savePot } from '@/db/pots-repo';
 import { setSetting } from '@/db/repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import { KIND_INFO } from '@/domain/investments';
+import { PAY_FREQUENCIES, PAY_FREQUENCY_HINT, PAY_FREQUENCY_LABEL, WEEKDAYS, type PayFrequency } from '@/domain/pay';
+import { Chip } from '@/components/chip';
 import { ordinal, toISODate } from '@/lib/dates';
 import { CURRENCIES, DEFAULT_CURRENCY, formatMoney, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
@@ -34,6 +36,7 @@ export default function OnboardingScreen() {
   const db = useSQLiteContext();
   const [step, setStep] = useState<Step>('welcome');
   const [currency, setCurrency] = useState<string>(DEFAULT_CURRENCY);
+  const [frequency, setFrequency] = useState<PayFrequency>('monthly');
   const next = () => setStep(ORDER[ORDER.indexOf(step) + 1]);
   const back = () => setStep(ORDER[Math.max(0, ORDER.indexOf(step) - 1)]);
 
@@ -48,11 +51,13 @@ export default function OnboardingScreen() {
     <SafeAreaView className="flex-1 bg-canvas">
       {step !== 'welcome' && <Progress step={step} onBack={back} />}
       {step === 'welcome' && <Welcome onStart={next} />}
-      {step === 'basics' && <Basics currency={currency} setCurrency={setCurrency} onNext={next} />}
+      {step === 'basics' && (
+        <Basics currency={currency} setCurrency={setCurrency} frequency={frequency} setFrequency={setFrequency} onNext={next} />
+      )}
       {step === 'balance' && <Balance currency={currency} onNext={next} />}
       {step === 'existing' && <Existing currency={currency} onNext={next} />}
       {step === 'protect' && <Protect onNext={next} />}
-      {step === 'salary' && <Salary onFinish={finish} />}
+      {step === 'salary' && <Salary frequency={frequency} onFinish={finish} />}
     </SafeAreaView>
   );
 }
@@ -152,17 +157,17 @@ function Welcome({ onStart }: { onStart: () => void }) {
       <View className="mt-12 gap-4">
         <Text className="text-4xl font-bold text-ink">Vault</Text>
         <Text className="text-2xl font-semibold leading-8 text-ink">
-          The first 5 minutes after your salary lands decide your whole month.
+          The first 5 minutes after you get paid decide how the rest goes.
         </Text>
         <Text className="text-base leading-6 text-muted">
-          On payday, Vault splits your salary into Needs, Wants and Savings — savings go aside first. Then you live on a
+          Salary, weekly pay or daily wages — Vault splits what you earn into Needs, Wants and Savings, savings first. Then you live on a
           simple daily budget.
         </Text>
         <View className="mt-4 gap-3">
           {[
             ['50%', 'Needs', 'rent, groceries, bills', '#d97706'],
             ['30%', 'Wants', 'eating out, shopping, fun', '#db2777'],
-            ['20%', 'Savings', 'moved aside on payday', '#2563eb'],
+            ['20%', 'Savings', 'moved aside when you get paid', '#2563eb'],
           ].map(([pct, name, desc, color]) => (
             <View key={name} className="flex-row items-center gap-3">
               <Text className="w-14 text-xl font-bold" style={{ color }}>
@@ -192,14 +197,29 @@ function Welcome({ onStart }: { onStart: () => void }) {
 
 // ── 2. Currency + payday ──────────────────────────────────────────
 
-function Basics({ currency, setCurrency, onNext }: { currency: string; setCurrency: (c: string) => void; onNext: () => void }) {
+function Basics({
+  currency,
+  setCurrency,
+  frequency,
+  setFrequency,
+  onNext,
+}: {
+  currency: string;
+  setCurrency: (c: string) => void;
+  frequency: PayFrequency;
+  setFrequency: (f: PayFrequency) => void;
+  onNext: () => void;
+}) {
   const db = useSQLiteContext();
   const colors = usePalette();
   const [payday, setPayday] = useState(1);
+  const [weekday, setWeekday] = useState(5);
 
   async function save() {
     await setSetting(db, 'currency', currency);
+    await setPayFrequency(db, frequency);
     await setPaydayDay(db, payday);
+    await setPayWeekday(db, weekday);
     notifyDataChanged();
     onNext();
   }
@@ -217,16 +237,44 @@ function Basics({ currency, setCurrency, onNext }: { currency: string; setCurren
         </Host>
       </View>
       <View className="gap-2">
-        <Text className="text-sm font-semibold uppercase tracking-wide text-muted">Which day do you get paid?</Text>
-        <Host matchContents style={{ alignSelf: 'flex-start' }} seedColor={colors.brand}>
-          <Picker selectedValue={payday} onValueChange={setPayday}>
-            {DAYS.map((d) => (
-              <Picker.Item key={d} label={`${ordinal(d)} of the month`} value={d} />
-            ))}
-          </Picker>
-        </Host>
-        <Text className="text-sm text-muted">Your budget runs from payday to payday, not 1st to 31st.</Text>
+        <Text className="text-sm font-semibold uppercase tracking-wide text-muted">How do you get paid?</Text>
+        <View className="flex-row flex-wrap gap-2">
+          {PAY_FREQUENCIES.map((f) => (
+            <Chip key={f} label={PAY_FREQUENCY_LABEL[f]} selected={f === frequency} onPress={() => setFrequency(f)} />
+          ))}
+        </View>
+        <Text className="text-sm text-muted">{PAY_FREQUENCY_HINT[frequency]}</Text>
       </View>
+      {frequency === 'monthly' && (
+        <View className="gap-2">
+          <Text className="text-sm font-semibold uppercase tracking-wide text-muted">Which day do you get paid?</Text>
+          <Host matchContents style={{ alignSelf: 'flex-start' }} seedColor={colors.brand}>
+            <Picker selectedValue={payday} onValueChange={setPayday}>
+              {DAYS.map((d) => (
+                <Picker.Item key={d} label={`${ordinal(d)} of the month`} value={d} />
+              ))}
+            </Picker>
+          </Host>
+          <Text className="text-sm text-muted">Your budget runs from payday to payday, not 1st to 31st.</Text>
+        </View>
+      )}
+      {frequency === 'weekly' && (
+        <View className="gap-2">
+          <Text className="text-sm font-semibold uppercase tracking-wide text-muted">Which day do you get paid?</Text>
+          <View className="flex-row flex-wrap gap-2">
+            {WEEKDAYS.map((name, d) => (
+              <Chip key={name} label={name.slice(0, 3)} selected={d === weekday} onPress={() => setWeekday(d)} />
+            ))}
+          </View>
+          <Text className="text-sm text-muted">Your budget runs week by week, from payday to payday.</Text>
+        </View>
+      )}
+      {(frequency === 'daily' || frequency === 'irregular') && (
+        <Text className="text-sm text-muted">
+          No payday needed. Vault budgets only the money you’ve actually earned, and suggests what to save each time
+          you log pay.
+        </Text>
+      )}
     </Page>
   );
 }
@@ -312,7 +360,7 @@ function Existing({ currency, onNext }: { currency: string; onNext: () => void }
       {added > 0 && (
         <Card className="overflow-hidden">
           {pots?.map((p, i) => (
-            <Row key={`p${p.id}`} first={i === 0} emoji={p.emoji} name={p.name} detail="Savings pot" value={fmt(p.summary.balance)} />
+            <Row key={`p${p.id}`} first={i === 0} emoji={p.emoji} name={p.name} detail="Savings account" value={fmt(p.summary.balance)} />
           ))}
           {investments?.map((inv, i) => (
             <Row
@@ -328,7 +376,7 @@ function Existing({ currency, onNext }: { currency: string; onNext: () => void }
       )}
 
       <Card className="gap-3 p-4">
-        <Text className="text-base font-bold text-ink">Add a savings pot</Text>
+        <Text className="text-base font-bold text-ink">Add a savings account</Text>
         <Host key={`n${formKey}`} matchContents={{ vertical: true }} style={{ width: '100%' }}>
           <TextInput
             defaultValue=""
@@ -357,7 +405,7 @@ function Existing({ currency, onNext }: { currency: string; onNext: () => void }
           />
         </Host>
         {error && <Text className="text-sm text-expense">{error}</Text>}
-        <AppButton label="Add pot" variant="outlined" icon="add" onPress={addPot} />
+        <AppButton label="Add account" variant="outlined" icon="add" onPress={addPot} />
       </Card>
 
       <Pressable
@@ -484,7 +532,21 @@ function Choice({
 
 // ── 6. This month's salary ────────────────────────────────────────
 
-function Salary({ onFinish }: { onFinish: (planNow: boolean) => void }) {
+function Salary({ frequency, onFinish }: { frequency: PayFrequency; onFinish: (planNow: boolean) => void }) {
+  if (frequency !== 'monthly') {
+    return (
+      <Page
+        title="Set your savings share"
+        subtitle="Choose how every pay is split into Needs, Wants and Savings. Each time you log pay, Vault offers to put the savings part aside first."
+        footer={
+          <>
+            <AppButton label="Set it up now" onPress={() => onFinish(true)} />
+            <AppButton variant="text" label="Later — use 50 / 30 / 20" onPress={() => onFinish(false)} />
+          </>
+        }
+      />
+    );
+  }
   return (
     <Page
       title="Got this month’s salary?"

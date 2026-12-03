@@ -9,6 +9,19 @@ import { notifyDataChanged, useQuery } from '@/db/store';
 import { minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
+import type { PayFrequency } from '@/domain/pay';
+import { usePaySchedule } from '@/hooks/use-cycle';
+
+const AUTO_TEXT: Record<PayFrequency, string> = {
+  monthly:
+    'Each morning Vault takes what’s left of your Needs + Wants budget and spreads it over the days until payday. Spend less today and tomorrow’s budget grows.',
+  weekly:
+    'Each morning Vault takes what’s left of this week’s Needs + Wants and spreads it over the days until your next payday.',
+  daily:
+    'Your budget is what’s left of the Needs + Wants share of everything you’ve earned this month. Log today’s pay and it grows.',
+  irregular:
+    'Vault takes the Needs + Wants share of what you’ve earned this month and spreads what’s left over the rest of the month.',
+};
 
 export default function DailyBudgetScreen() {
   const { data: custom } = useQuery('dailyBudget', getCustomDailyBudget);
@@ -19,6 +32,7 @@ export default function DailyBudgetScreen() {
 function DailyBudgetForm({ custom }: { custom: number | null }) {
   const db = useSQLiteContext();
   const colors = usePalette();
+  const schedule = usePaySchedule();
   const [auto, setAuto] = useState(custom === null);
   const [text, setText] = useState(custom ? minorToInput(custom) : '300');
   const [error, setError] = useState<string | null>(null);
@@ -39,11 +53,11 @@ function DailyBudgetForm({ custom }: { custom: number | null }) {
     <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-5 p-5">
       <View className="gap-3 rounded-2xl bg-white card-shadow p-4 dark:bg-neutral-900">
         <Host matchContents={{ vertical: true }} style={{ width: '100%' }} seedColor={colors.brand}>
-          <Switch label="Automatic from payday plan" value={auto} onValueChange={setAuto} />
+          <Switch label="Automatic" value={auto} onValueChange={setAuto} />
         </Host>
         <Text className="text-sm text-muted">
           {auto
-            ? 'Each morning Vault takes what’s left of your Needs + Wants budget and spreads it over the days until payday. Spend less today and tomorrow’s budget grows.'
+            ? AUTO_TEXT[schedule.frequency]
             : 'A fixed amount every day, like ₹300/day — simple and strict.'}
         </Text>
       </View>

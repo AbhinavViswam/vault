@@ -11,11 +11,12 @@ import { SecuritySection } from '@/components/security-section';
 
 import { exportBackup, pickBackupFile, restoreBackup } from '@/backup/backup';
 import { getCustomDailyBudget } from '@/db/daily-repo';
-import { setPaydayDay } from '@/db/plan-repo';
+import { setPaydayDay, setPayFrequency, setPayWeekday } from '@/db/plan-repo';
 import { setSetting } from '@/db/repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import { useCurrency } from '@/hooks/use-currency';
-import { usePaydayDay } from '@/hooks/use-cycle';
+import { usePaySchedule } from '@/hooks/use-cycle';
+import { PAY_FREQUENCIES, PAY_FREQUENCY_LABEL, WEEKDAYS, type PayFrequency } from '@/domain/pay';
 import { ordinal } from '@/lib/dates';
 import { CURRENCIES, formatMoney } from '@/lib/money';
 import {
@@ -42,6 +43,13 @@ import {
 
 const PAYDAY_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
+const BUDGET_FOOTER: Record<PayFrequency, string> = {
+  monthly: 'Budgets run from payday to the day before the next payday.',
+  weekly: 'Budgets run week by week, from payday to payday.',
+  daily: 'Your budget comes only from what you’ve earned — month by month.',
+  irregular: 'Your budget comes only from what you’ve earned, spread over the rest of the month.',
+};
+
 const errorMessage = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Phone makers that block background work unless the user allows Autostart. */
@@ -51,11 +59,12 @@ export default function SettingsScreen() {
   const db = useSQLiteContext();
   const currency = useCurrency();
   const sync = useSyncState();
-  const paydayDay = usePaydayDay();
+  const schedule = usePaySchedule();
+  const paydayDay = schedule.paydayDay;
   const { data: reminder } = useQuery('reminder', getReminderSettings);
   const { data: customDaily } = useQuery('dailyBudget', getCustomDailyBudget);
   const [pickingTime, setPickingTime] = useState(false);
-  const [choosing, setChoosing] = useState<'currency' | 'payday' | null>(null);
+  const [choosing, setChoosing] = useState<'currency' | 'payday' | 'frequency' | 'weekday' | null>(null);
 
   async function onToggleFlag(key: ReminderFlag, enabled: boolean) {
     const ok = await setReminderFlag(db, key, enabled);
@@ -92,6 +101,22 @@ export default function SettingsScreen() {
   async function onChangePayday(day: number) {
     await setPaydayDay(db, day);
     notifyDataChanged();
+  }
+
+  async function onChangeFrequency(f: PayFrequency) {
+    await setPayFrequency(db, f);
+    notifyDataChanged();
+  }
+
+  async function onChangeWeekday(d: number) {
+    await setPayWeekday(db, d);
+    notifyDataChanged();
+  }
+
+  async function onShowChecklist() {
+    await setSetting(db, 'checklistHidden', '0');
+    notifyDataChanged();
+    router.dismissTo('/');
   }
 
   async function onChangeCurrency(code: string) {
@@ -237,7 +262,42 @@ export default function SettingsScreen() {
   return (
     <View className="flex-1 bg-canvas dark:bg-neutral-950">
       <ScrollView contentContainerClassName="gap-6 pb-12 pt-2">
-        <ListSection title="Preferences">
+        <ListSection title="Money" footer={BUDGET_FOOTER[schedule.frequency]}>
+          <NavRow
+            icon="work"
+            label="How I get paid"
+            value={PAY_FREQUENCY_LABEL[schedule.frequency]}
+            onPress={() => setChoosing('frequency')}
+          />
+          {schedule.frequency === 'monthly' && (
+            <NavRow
+              icon="calendar_month"
+              label="Payday"
+              value={`${ordinal(paydayDay)} of month`}
+              onPress={() => setChoosing('payday')}
+            />
+          )}
+          {schedule.frequency === 'weekly' && (
+            <NavRow
+              icon="calendar_month"
+              label="Payday"
+              value={`Every ${WEEKDAYS[schedule.weekday]}`}
+              onPress={() => setChoosing('weekday')}
+            />
+          )}
+          <NavRow
+            icon="today"
+            label="Daily budget"
+            value={customDaily ? `${formatMoney(customDaily, currency)} fixed` : 'Automatic'}
+            onPress={() => router.push('/daily-budget')}
+          />
+          <NavRow
+            icon="payments"
+            label={schedule.frequency === 'monthly' ? 'Plan this month’s salary' : 'Log pay & savings split'}
+            onPress={() => router.push('/payday')}
+          />
+          <NavRow icon="receipt_long" iconColor="#d97706" label="Bills" onPress={() => router.push('/bills')} />
+          <NavRow icon="category" iconColor="#db2777" label="Needs & Wants categories" onPress={() => router.push('/categories')} />
           <NavRow
             icon="currency_rupee"
             label="Currency"
@@ -246,28 +306,8 @@ export default function SettingsScreen() {
           />
         </ListSection>
 
-        <SecuritySection />
-
-        <ListSection title="Budget" footer="Budgets run from payday to the day before the next payday.">
-          <NavRow
-            icon="calendar_month"
-            label="Payday"
-            value={`${ordinal(paydayDay)} of month`}
-            onPress={() => setChoosing('payday')}
-          />
-          <NavRow
-            icon="today"
-            label="Daily budget"
-            value={customDaily ? `${formatMoney(customDaily, currency)} fixed` : 'Automatic'}
-            onPress={() => router.push('/daily-budget')}
-          />
-          <NavRow icon="payments" label="Plan this cycle’s salary" onPress={() => router.push('/payday')} />
-          <NavRow icon="receipt_long" iconColor="#d97706" label="Bills" onPress={() => router.push('/bills')} />
-          <NavRow icon="category" iconColor="#db2777" label="Needs & Wants categories" onPress={() => router.push('/categories')} />
-        </ListSection>
-
         <ListSection
-          title="Notifications"
+          title="Reminders"
           footer="Never more than 3 a day — bills and maturities due today always come through. Tap any notification to jump to the right screen.">
           <ToggleRow
             icon="wb_sunny"
@@ -328,7 +368,9 @@ export default function SettingsScreen() {
           )}
         </ListSection>
 
-        <ListSection title="Google Drive sync" footer={drive}>
+        <SecuritySection />
+
+        <ListSection title="Backup · Google Drive" footer={drive}>
           {!sync.available ? (
             <InfoRow icon="cloud" label="Drive sync" value="Needs a development build" />
           ) : !sync.user ? (
@@ -381,12 +423,13 @@ export default function SettingsScreen() {
           )}
         </ListSection>
 
-        <ListSection title="Backup file" footer="Saves a .json copy you can keep anywhere (Files, email, another cloud).">
+        <ListSection title="Backup · File" footer="Saves a .json copy you can keep anywhere (Files, email, another cloud).">
           <NavRow icon="ios_share" label="Export backup" disabled={working} onPress={onExport} />
           <NavRow icon="file_download" label="Restore from file" disabled={working} onPress={onRestoreFile} />
         </ListSection>
 
-        <ListSection title="About">
+        <ListSection title="More">
+          <NavRow icon="checklist" label="Show “Getting started” again" onPress={onShowChecklist} />
           <InfoRow icon="info" label="Version" value={Constants.expoConfig?.version ?? '1.0.0'} />
         </ListSection>
       </ScrollView>
@@ -397,6 +440,22 @@ export default function SettingsScreen() {
         options={CURRENCIES.map((c) => ({ value: c.code as string, label: c.label }))}
         value={currency}
         onSelect={onChangeCurrency}
+        onClose={() => setChoosing(null)}
+      />
+      <ChoiceSheet
+        visible={choosing === 'frequency'}
+        title="How do you get paid?"
+        options={PAY_FREQUENCIES.map((f) => ({ value: f, label: PAY_FREQUENCY_LABEL[f] }))}
+        value={schedule.frequency}
+        onSelect={onChangeFrequency}
+        onClose={() => setChoosing(null)}
+      />
+      <ChoiceSheet
+        visible={choosing === 'weekday'}
+        title="Which day do you get paid?"
+        options={WEEKDAYS.map((name, d) => ({ value: d, label: `Every ${name}` }))}
+        value={schedule.weekday}
+        onSelect={onChangeWeekday}
         onClose={() => setChoosing(null)}
       />
       <ChoiceSheet

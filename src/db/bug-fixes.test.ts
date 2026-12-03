@@ -2,9 +2,12 @@ import { describe, expect, it, jest } from '@jest/globals';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { loadSnapshot } from '@/coach/snapshot';
-import { addTopUp, getInvestment, removeInvestment, removeTopUp, saveInvestment } from '@/db/investments-repo';
+import { addTopUp, getInvestment, removeInvestment, removeTopUp, saveInvestment , closeInvestment } from '@/db/investments-repo';
 import { getNetWorth, reapplySetupBalance, setSetupBalance } from '@/db/net-worth-repo';
-import { savePaydayPlan } from '@/db/plan-repo';
+import { getPeriodPlan, getPaySchedule, savePaydayPlan, setPayFrequency, setPaySplit } from '@/db/plan-repo';
+
+import { loadToday } from '@/hooks/use-today';
+import { periodFor } from '@/domain/pay';
 import { addPotMove, getPot, potHistory, savePot, unassignedSavings } from '@/db/pots-repo';
 import { createTransaction, listCategories } from '@/db/repo';
 import { migrateDbIfNeeded } from '@/db/schema';
@@ -395,6 +398,43 @@ describe('bug fixes integration (SQLite)', () => {
 
       const worth = await getNetWorth(db);
       expect(worth).toMatchObject({ inHand: 0, savings: 50 * K, investments: 0, total: 50 * K });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('7. daily wages: budget comes only from money earned (interest payouts excluded)', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      await setPayFrequency(db, 'daily');
+      await setPaySplit(db, { needs: 50, wants: 30, savings: 20 });
+
+      // Nothing earned yet → no budget at all.
+      expect((await loadToday(db, today)).budget).toBeNull();
+
+      const incomeCats = await listCategories(db, 'income');
+      const expenseCats = await listCategories(db, 'expense');
+      await createTransaction(db, { type: 'income', category_id: incomeCats[0].id, amount: 600 * 100, note: 'Pay', date: today });
+      await createTransaction(db, { type: 'expense', category_id: expenseCats[0].id, amount: 100 * 100, note: 'tea', date: today });
+
+      // An FD paying out interest today must not become "spending money".
+      const fdId = await saveInvestment(
+        db,
+        { name: 'FD', kind: 'fd', amount: 20 * K, rate_bp: 700, compounding: 'quarterly', start_date: '2025-01-01', maturity_date: today },
+        { funding: null }
+      );
+      const fd = (await getInvestment(db, fdId))!;
+      await closeInvestment(db, { ...fd, summary: { ...fd.summary, gain: 5 * K } }, today);
+
+      const schedule = await getPaySchedule(db);
+      const plan = await getPeriodPlan(db, periodFor(new Date(), schedule), schedule);
+      expect(plan?.income).toBe(600 * 100);
+
+      const t = await loadToday(db, today);
+      expect(t.nextPayday).toBeNull();
+      expect(t.budget).toBe(480 * 100); // 80% of ₹600, all of it for today
+      expect(t.left).toBe(380 * 100);
     } finally {
       db.close();
     }

@@ -1,7 +1,15 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Cycle, Split } from '@/domain/budget';
-import { splitAmounts } from '@/domain/budget';
+import { DEFAULT_SPLIT, splitAmounts } from '@/domain/budget';
+import {
+  formatSplit,
+  isEarned,
+  parseSplit,
+  PAY_FREQUENCIES,
+  type PayFrequency,
+  type PaySchedule,
+} from '@/domain/pay';
 
 import { getSetting, setSetting } from './repo';
 import type { Bucket, BudgetPlan } from './types';
@@ -15,6 +23,66 @@ export async function getPaydayDay(db: SQLiteDatabase) {
 
 export function setPaydayDay(db: SQLiteDatabase, day: number) {
   return setSetting(db, 'paydayDay', String(day));
+}
+
+// ── How you get paid ────────────────────────────────────────────────
+
+export async function getPaySchedule(db: SQLiteDatabase): Promise<PaySchedule> {
+  const [frequency, weekday, paydayDay] = await Promise.all([
+    getSetting(db, 'payFrequency'),
+    getSetting(db, 'payWeekday'),
+    getPaydayDay(db),
+  ]);
+  const w = Number(weekday);
+  return {
+    frequency: PAY_FREQUENCIES.includes(frequency as PayFrequency) ? (frequency as PayFrequency) : 'monthly',
+    paydayDay,
+    weekday: weekday !== null && Number.isInteger(w) && w >= 0 && w <= 6 ? w : 5,
+  };
+}
+
+export function setPayFrequency(db: SQLiteDatabase, f: PayFrequency) {
+  return setSetting(db, 'payFrequency', f);
+}
+
+export function setPayWeekday(db: SQLiteDatabase, weekday: number) {
+  return setSetting(db, 'payWeekday', String(weekday));
+}
+
+/** Needs/Wants/Savings % for daily/weekly/irregular pay (defaults to the last salary plan's split). */
+export async function getPaySplit(db: SQLiteDatabase): Promise<Split> {
+  const saved = parseSplit(await getSetting(db, 'paySplit'));
+  if (saved) return saved;
+  const latest = await getLatestPlan(db);
+  return latest ? { needs: latest.needs_pct, wants: latest.wants_pct, savings: latest.savings_pct } : DEFAULT_SPLIT;
+}
+
+export function setPaySplit(db: SQLiteDatabase, split: Split) {
+  return setSetting(db, 'paySplit', formatSplit(split));
+}
+
+/** Income logged in a period — excluding investment interest payouts, which aren't spending money. */
+export async function getEarnedIncome(db: SQLiteDatabase, period: Cycle) {
+  const row = await db.getFirstAsync<{ total: number | null }>(
+    `SELECT SUM(amount) AS total FROM transactions
+     WHERE type = 'income' AND date BETWEEN ? AND ?
+       AND id NOT IN (SELECT payout_tx_id FROM investments WHERE payout_tx_id IS NOT NULL)`,
+    period.start,
+    period.end
+  );
+  return row?.total ?? 0;
+}
+
+export type PeriodPlan = { income: number; needs_pct: number; wants_pct: number; savings_pct: number };
+
+/**
+ * The plan behind a period's budget. Monthly salary: the saved payday plan.
+ * Daily/weekly/irregular: what was actually earned in the period, split by the chosen %.
+ */
+export async function getPeriodPlan(db: SQLiteDatabase, period: Cycle, schedule: PaySchedule): Promise<PeriodPlan | null> {
+  if (!isEarned(schedule.frequency)) return getPlanForCycle(db, period.start);
+  const [income, split] = await Promise.all([getEarnedIncome(db, period), getPaySplit(db)]);
+  return income > 0 ? { income, needs_pct: split.needs, wants_pct: split.wants, savings_pct: split.savings } : null;
 }
 
 export function getPlanForCycle(db: SQLiteDatabase, cycleStart: string) {

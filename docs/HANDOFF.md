@@ -24,7 +24,7 @@ default), move savings aside first, then live on a **daily budget**.
 | | |
 |---|---|
 | Framework | Expo SDK 58, React Native 0.88, React 19.3, TypeScript 6, **React Compiler on** |
-| Routing | Expo Router (file-based, `src/app/`, typed routes) — `NativeTabs` for the 5 tabs |
+| Routing | Expo Router (file-based, `src/app/`, typed routes) — JS `Tabs` with a custom floating tab bar (`components/floating-tab-bar.tsx`) — 4 tabs: Today · Plan · Savings · Activity |
 | Styling | **NativeWind v5 (rc) + Tailwind v4** (`src/global.css` `@theme`), plus `@expo/ui` native controls |
 | DB | `expo-sqlite` (WAL), migrations via `PRAGMA user_version` in `src/db/schema.ts` |
 | Charts | `react-native-svg` (hand-written in `src/components/charts.tsx`) |
@@ -41,13 +41,15 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 
 | Area | What it does | Main files |
 |---|---|---|
-| **Onboarding (6 steps)** | Welcome (+ *Restore from Google Drive*) → currency & payday → money you have now (bank+wallet) → existing savings pots & FDs → reminders + PIN/fingerprint → plan this month's salary | `app/onboarding.tsx` |
+| **Onboarding (6 steps)** | Welcome (+ *Restore from Google Drive*) → currency & how you get paid (daily/weekly/monthly/irregular + payday) → money you have now (bank+wallet) → existing savings pots & FDs → reminders + PIN/fingerprint → plan this month's salary (or set the savings split for other pay types) | `app/onboarding.tsx` |
 | **Payday plan** | Salary in → Needs/Wants/Savings split (sliders, presets), records salary income + moves savings aside (optionally into a goal) | `app/payday.tsx`, `db/plan-repo.ts`, `domain/budget.ts` |
 | **Budget cycle** | Runs payday → day before next payday (`paydayDay` setting), not calendar month | `domain/budget.ts`, `hooks/use-cycle.ts` |
-| **Today** | Greeting, "left to spend today" bar, Needs/Wants/Saved tiles, 7D/30D daily spend chart, coach insight, nightly check-in, bills due, today's activity, floating **+** | `app/(tabs)/index.tsx`, `hooks/use-today.ts` |
-| **Quick log** | Form sheet: Spend/Income/Savings, type `tea 30`, category chips, pot choice for savings | `app/quick-log.tsx`, `domain/quick-parse.ts` |
+| **Pay types** | "How do you get paid?" — **Daily wages / Weekly / Monthly salary / Irregular** (onboarding, Settings, top of the Pay screen). Monthly = payday plan above. Others are **earned mode**: budget only from income actually logged in the period × the user's split (`paySplit`); periods are weeks (weekly, from `payWeekday`) or calendar months (daily/irregular); daily wages budget 1 day at a time (today = leftover of everything earned), irregular spreads over the rest of the month. After logging income in earned mode Vault offers "Save ₹X of this?" (Skip / Change amount / Save). Interest payouts from investments never count as earnings. No "payday"/"salary" wording or payday notifications for daily/irregular. | `domain/pay.ts` (+tests), `db/plan-repo.ts` (`getPaySchedule`, `getPeriodPlan`, `getEarnedIncome`), `pay/after-income.ts`, `app/payday.tsx` |
+| **Today** | Greeting (streak badge only after 3 logged days), **Getting started** checklist (6 steps with a one-line "why", ✕ to hide, re-show from Settings → More), "left to spend today" (ⓘ), Needs/Wants/Saved tiles (only with a plan), daily spend chart (only after 7 days of data), **Ask Vault** card → coach, nightly check-in, bills due, today's activity, floating **+** | `app/(tabs)/index.tsx`, `hooks/use-today.ts`, `components/getting-started.tsx`, `domain/checklist.ts`, `db/checklist-repo.ts` |
+| **Friendliness rules** (owner, 2026-12-03) | Plain words: savings pots are shown as **"accounts"** (code/DB still say `pot`), "In hand" is shown as **"Spending money"**, "cycle" is shown as **"month"/"week"**. Small **ⓘ** (`components/info-button.tsx`, `SectionTitle info=`) opens a 1–2 sentence popup. Empty sections are one line ("Add your first …"). Keep all help text **short but clear**. One way to add money: + → Income; for a monthly salary with no plan yet Vault asks "Is this your salary? Plan it" and the plan **replaces** that income entry (`fromTx` param, no double count). | `pay/after-income.ts`, `app/payday.tsx` |
+| **Quick log** | Form sheet (the + button): **Spend / Income only** (owner decision 2026-12-03 — saving is done from the Savings tab: "Put money into savings", pot → Add, goal → + Add savings). Type `tea 30`, category chips | `app/quick-log.tsx`, `domain/quick-parse.ts` |
 | **Plan tab** | Cycle switcher, Needs/Wants/Savings donut, totals, bills, weekly review, spending by category | `app/(tabs)/plan.tsx` |
-| **Savings tab** | **Total money** card (In hand / Savings / Invested), **Where it's kept** (savings pots), savings-over-time chart, goals, investments | `app/(tabs)/goals.tsx` |
+| **Savings tab** | **Total money** card (Spending money / Savings / Invested, ⓘ) + **Put money into savings** button, **Where it's kept** (savings accounts), savings-over-time chart (after 7 days of data), goals, investments | `app/(tabs)/goals.tsx` |
 | **Total money** | In hand + Savings + Investments; "Money in hand" screen sets the opening balance from a real bank balance | `domain/net-worth.ts`, `db/net-worth-repo.ts`, `app/balance.tsx` |
 | **Savings pots** | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to In hand, not income) / Move between pots / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
 | **Goals** | Target, optional date, "₹X/month to make it", add savings to goal | `app/goal*.tsx`, `db/goals-repo.ts` |
@@ -55,7 +57,8 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 | **Bills** | Monthly bills, due-day checklist, mark paid → expense; reserved out of daily budget | `app/bill*.tsx`, `db/bills-repo.ts` |
 | **Streak & check-in** | Day counts if anything logged or checked in ("no spend today" is valid); calendar | `domain/streak.ts`, `app/streak.tsx` |
 | **Weekly review** | Week income/spent/net, days on budget | `app/week.tsx` |
-| **Coach** | Offline insight engine — chips + typed questions answered from SQL (no LLM) | `domain/insights.ts`, `coach/snapshot.ts`, `app/(tabs)/coach.tsx` |
+| **Settings** | Grouped: **Money** (how I get paid, payday, plan/log pay, daily budget, bills, categories, currency) · **Reminders** · **Security** · **Backup** (Google Drive, file) · **More** (show Getting started again, version) | `app/settings.tsx` |
+| **Ask Vault (coach)** | Offline insight engine — chips + typed questions answered from SQL (no LLM). Opened from the Ask Vault card on Today (not a tab) | `domain/insights.ts`, `coach/snapshot.ts`, `app/coach.tsx` |
 | **Celebrations** | Confetti card once per milestone (goal reached, FD matured, 7/30/100/365-day streak) | `domain/milestones.ts`, `components/celebration.tsx` |
 | **Smart notifications** | 4 groups — Daily habits, Spending alerts, Good news, Payday & money (incl. weekly Sunday Google Drive backup reminder); **max 3/day** (bills/maturities due today always), fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
 | **App lock** | 4-digit PIN (hashed in SecureStore), fingerprint, lock delay; Forgot PIN → phone screen lock → new PIN, or erase (backs up to Drive first) | `security/*`, `components/lock-screen.tsx`, `components/pin-pad.tsx`, `app/app-lock.tsx` |
@@ -66,6 +69,10 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 ## 4. Money model — RULES THAT MUST STAY TRUE
 
 All money is **integer minor units (paise)**. Rates are **basis points** (7.25% = 725).
+
+**Budget periods:** never call `cycleFor(date, paydayDay)` directly for budgets — get the period from
+`periodFor(date, schedule)` / `useCycle()` and its plan from `getPeriodPlan()` so daily/weekly/irregular
+pay keeps working (see *Pay types* in §3). Days to spread over: `budgetDays()`.
 Transaction `type` ∈ `income | expense | saving`; amounts always positive.
 
 **Total money** (`domain/net-worth.ts` — unit-tested, see `net-worth.test.ts`):
@@ -120,7 +127,8 @@ Invariants (each has a test — keep them green):
 `types.ts`; update **`backup/backup.ts`** (create, assert, restore INSERT column lists, delete
 order, fingerprint); add tests. Never edit an old migration.
 
-Important settings keys: `currency`, `paydayDay`, `onboarded`, `opening_balance`,
+Important settings keys: `currency`, `paydayDay`, `payFrequency` (monthly|weekly|daily|irregular, default monthly),
+`payWeekday` (0 = Sun), `paySplit` ("50/30/20", earned mode), `onboarded`, `opening_balance`,
 `reminder.checkin|checkinTime|bills|weekly|spending` (= habits/time/money/good/spending groups),
 `celebrated`, `dailyBudget` (fixed daily budget, 0 = automatic). Device-only: `device.notify.*`, `device.setupBalance`, `sync.*`.
 App-lock config lives in SecureStore key `vault.applock` (not in the DB).
@@ -129,7 +137,7 @@ App-lock config lives in SecureStore key `vault.applock` (not in the DB).
 
 ```
 index.ts                 entry: defines the background task, then expo-router/entry
-src/app/                 screens (Expo Router). (tabs)/ = Today·Plan·Savings·Coach·Activity
+src/app/                 screens (Expo Router). (tabs)/ = Today·Plan·Savings·Activity; coach.tsx = Ask Vault
 src/domain/              PURE logic + tests (alert, budget, net-worth, pots, investments, notify-plan,
                          insights, milestones, streak, pin, charts, quick-parse, planning)
 src/db/                  repos per feature, schema/migrations, store.ts (change bus + useQuery)
@@ -210,7 +218,7 @@ Client IDs are public identifiers; **never** commit/print the client secret. Det
 
 Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync. 1.0.1 fixes a crash after deleting a savings pot (not R8-related; R8 stays on).
 Built in code, **needs on-phone verification**: smart notifications (incl. weekly Drive backup reminder),
-savings pots, 6-step onboarding, funding picker, delete-investment undo option, custom themed alert dialogs
+savings pots, 6-step onboarding, funding picker, pay types (daily/weekly/irregular earned budget, 2026-12-03), delete-investment undo option, custom themed alert dialogs
 (`AlertHost`/`showAlert`), bug fixes from 2026-12-02 (tests cover the maths, alert model & SQLite repos).
 
 Ideas not started (ask the owner before building):

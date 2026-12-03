@@ -16,12 +16,12 @@ import { toISODate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { TYPE_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
-import { PotPicker } from '@/components/pot-picker';
+import { afterIncomeLogged } from '@/pay/after-income';
 
+/** Saving is done from the Savings tab (pots & goals) — the + sheet is just for money in and out. */
 const TYPES: { type: TxType; label: string; placeholder: string }[] = [
   { type: 'expense', label: 'Spend', placeholder: 'tea 30' },
   { type: 'income', label: 'Income', placeholder: 'freelance 5000' },
-  { type: 'saving', label: 'Savings', placeholder: 'emergency fund 2000' },
 ];
 
 /** The quick-add sheet behind the floating + button. */
@@ -32,12 +32,10 @@ export default function QuickLogScreen() {
   const inputRef = useRef<TextInputRef>(null);
 
   const [type, setType] = useState<TxType>('expense');
-  const [potId, setPotId] = useState<number | null>(null);
   const { data: spendCats } = useQuery('categories:byUse', listExpenseCategoriesByUse);
   const { data: incomeCats } = useQuery('categories:income', (d) => listCategories(d, 'income'));
-  const { data: savingCats } = useQuery('categories:saving', (d) => listCategories(d, 'saving'));
   const { data: history } = useQuery('noteHistory', listNoteHistory);
-  const categories = type === 'expense' ? spendCats : type === 'income' ? incomeCats : savingCats;
+  const categories = type === 'expense' ? spendCats : incomeCats;
 
   const [text, setText] = useState('');
   const [pickedId, setPickedId] = useState<number | null>(null);
@@ -54,15 +52,16 @@ export default function QuickLogScreen() {
 
   async function save(addAnother: boolean) {
     if (!canSave || !category || parsed.amount === null) return;
-    await createTransaction(db, {
+    const date = toISODate(new Date());
+    const id = await createTransaction(db, {
       type,
       category_id: category.id,
       amount: parsed.amount,
       note: parsed.note,
-      date: toISODate(new Date()),
-      pot_id: type === 'saving' ? potId : null,
+      date,
     });
     notifyDataChanged();
+    if (type === 'income') afterIncomeLogged(db, { id, amount: parsed.amount, date });
     if (addAnother) {
       setSaved(`${parsed.note || category.name} · ${formatMoney(parsed.amount, currency)} saved`);
       setText('');
@@ -162,7 +161,6 @@ export default function QuickLogScreen() {
         })}
       </View>
 
-      {type === 'saving' && <PotPicker value={potId} onChange={setPotId} />}
 
       {saved && <Text className="text-sm font-medium text-income">✓ {saved}</Text>}
 
