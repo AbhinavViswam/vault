@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { LOCK_TIMEOUTS } from '@/domain/pin';
 import {
+  biometricErrorMessage,
   biometricSupport,
   setBiometricUnlock,
   setLockTimeout,
@@ -37,7 +38,9 @@ export function SecuritySection() {
       showAlert('No fingerprint set up', 'Add a fingerprint in your phone’s Settings → Security first.');
       return;
     }
-    await setBiometricUnlock(on);
+    const res = await setBiometricUnlock(on);
+    const reason = res.ok ? null : biometricErrorMessage(res.error);
+    if (reason) showAlert('Fingerprint not turned on', reason);
   }
 
   const timeoutLabel = LOCK_TIMEOUTS.find((t) => t.seconds === lock.timeout)?.label ?? 'Immediately';

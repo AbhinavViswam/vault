@@ -157,13 +157,41 @@ export async function phoneHasScreenLock() {
   return (await LocalAuthentication.getEnrolledLevelAsync()) !== LocalAuthentication.SecurityLevel.NONE;
 }
 
-async function prompt(options: LocalAuthentication.LocalAuthenticationOptions) {
-  systemPromptOpen = true;
+export type BiometricResult = { ok: true } | { ok: false; error: string };
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Closed this fast without the user doing anything → the phone dismissed it, not the user. */
+const INSTANT_CLOSE_MS = 700;
+
+async function promptOnce(options: LocalAuthentication.LocalAuthenticationOptions): Promise<BiometricResult & { ms: number }> {
+  const started = Date.now();
   try {
     const res = await LocalAuthentication.authenticateAsync(options);
-    return res.success;
-  } catch {
-    return false;
+    return res.success ? { ok: true, ms: Date.now() - started } : { ok: false, error: res.error, ms: Date.now() - started };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : 'unknown', ms: Date.now() - started };
+  }
+}
+
+/**
+ * Shows the system fingerprint prompt.
+ * - Clears any prompt that got stuck (otherwise every new request is refused).
+ * - Waits a moment first: phones with an in-display sensor (e.g. Samsung A-series) close the prompt
+ *   at once if it opens while the finger that tapped the button is still on the screen.
+ * - If it still closes instantly, tries once more.
+ */
+async function prompt(options: LocalAuthentication.LocalAuthenticationOptions): Promise<BiometricResult> {
+  systemPromptOpen = true;
+  try {
+    await LocalAuthentication.cancelAuthenticate().catch(() => {});
+    await wait(350);
+    let res = await promptOnce(options);
+    if (!res.ok && (res.error === 'user_cancel' || res.error === 'app_cancel' || res.error === 'system_cancel') && res.ms < INSTANT_CLOSE_MS) {
+      await wait(500);
+      res = await promptOnce(options);
+    }
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
   } finally {
     // The app reports "active" again just after the prompt closes.
     setTimeout(() => {
@@ -172,29 +200,52 @@ async function prompt(options: LocalAuthentication.LocalAuthenticationOptions) {
   }
 }
 
+/** A short, human reason for a failed fingerprint check, or null when the user just cancelled. */
+export function biometricErrorMessage(error: string): string | null {
+  switch (error) {
+    case 'user_cancel':
+    case 'app_cancel':
+    case 'system_cancel':
+      return null;
+    case 'lockout':
+      return 'Too many tries. Unlock your phone once with its PIN or pattern, then try again.';
+    case 'not_enrolled':
+    case 'passcode_not_set':
+      return 'Your phone needs a screen lock and a fingerprint first (Settings → Security and privacy → Biometrics).';
+    case 'not_available':
+      return 'Your phone says the fingerprint sensor isn’t available to apps right now. Check Settings → Security and privacy → Biometrics, then try again.';
+    case 'timeout':
+      return 'The fingerprint window timed out. Try again.';
+    default:
+      return `Couldn’t confirm your fingerprint (${error}). Please try again.`;
+  }
+}
+
 /** Fingerprint/face only — the quick way in. */
 export async function unlockWithBiometrics() {
-  const ok = await prompt({
+  const res = await prompt({
     promptMessage: 'Unlock Vault',
     cancelLabel: 'Use PIN',
     disableDeviceFallback: true,
   });
-  if (ok) {
+  if (res.ok) {
     await save({ ...config, failed: 0, blockedUntil: 0 });
     unlock();
   }
-  return ok;
+  return res;
 }
 
 /** Confirms with the phone's own lock (fingerprint, or phone PIN/pattern) — used for "Forgot PIN". */
-export function verifyWithPhoneLock(message: string) {
-  return prompt({ promptMessage: message, disableDeviceFallback: false });
+export async function verifyWithPhoneLock(message: string) {
+  return (await prompt({ promptMessage: message, disableDeviceFallback: false })).ok;
 }
 
-export async function setBiometricUnlock(on: boolean) {
-  if (on && !(await prompt({ promptMessage: 'Confirm your fingerprint', cancelLabel: 'Cancel', disableDeviceFallback: true }))) {
-    return false;
+/** Turns fingerprint unlock on (after a successful fingerprint check) or off. */
+export async function setBiometricUnlock(on: boolean): Promise<BiometricResult> {
+  if (on) {
+    const res = await prompt({ promptMessage: 'Confirm your fingerprint', cancelLabel: 'Cancel', disableDeviceFallback: true });
+    if (!res.ok) return res;
   }
   await save({ ...config, biometric: on });
-  return true;
+  return { ok: true };
 }

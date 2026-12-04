@@ -7,9 +7,10 @@ import { getNetWorth, reapplySetupBalance, setSetupBalance } from '@/db/net-wort
 import { getPeriodPlan, getPaySchedule, savePaydayPlan, setPayFrequency, setPaySplit } from '@/db/plan-repo';
 
 import { loadToday } from '@/hooks/use-today';
+import { listActivity } from '@/db/activity-repo';
 import { periodFor } from '@/domain/pay';
 import { addPotMove, getPot, potHistory, savePot, unassignedSavings } from '@/db/pots-repo';
-import { createTransaction, listCategories } from '@/db/repo';
+import { createTransaction, deleteTransaction, listCategories, updateTransaction } from '@/db/repo';
 import { migrateDbIfNeeded } from '@/db/schema';
 import { cycleFor, shiftCycle } from '@/domain/budget';
 import { mySavings } from '@/domain/insights';
@@ -435,6 +436,95 @@ describe('bug fixes integration (SQLite)', () => {
       expect(t.nextPayday).toBeNull();
       expect(t.budget).toBe(480 * 100); // 80% of ₹600, all of it for today
       expect(t.left).toBe(380 * 100);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('8. spending straight from a savings account: account & Savings drop, spending money unchanged, linked on edit/delete', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI Savings', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      const now = new Date();
+      const yesterday = toISODate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 10 * K, date: yesterday });
+      const before = await getNetWorth(db);
+
+      const expenseCats = await listCategories(db, 'expense');
+      const spendId = await createTransaction(db, {
+        type: 'expense',
+        category_id: expenseCats[0].id,
+        amount: 2 * K,
+        note: 'Hospital',
+        date: today,
+        pot_id: potId,
+      });
+
+      expect((await getPot(db, potId))?.summary.balance).toBe(8 * K);
+      const after = await getNetWorth(db);
+      expect(after.inHand).toBe(before.inHand); // paid from savings, not spending money
+      expect(after.savings).toBe(before.savings - 2 * K);
+      expect(after.total).toBe(before.total - 2 * K);
+      expect((await potHistory(db, potId))[0]).toMatchObject({ kind: 'spent', amount: 2 * K, note: 'Hospital' });
+
+      // It still counts against today's spending (owner's choice).
+      expect((await loadToday(db, today)).spentToday).toBe(2 * K);
+
+      // Edit the amount → account follows.
+      await updateTransaction(db, spendId, {
+        type: 'expense',
+        category_id: expenseCats[0].id,
+        amount: 3 * K,
+        note: 'Hospital',
+        date: today,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(7 * K);
+
+      // Delete → money is back in the account.
+      await deleteTransaction(db, spendId);
+      expect((await getPot(db, potId))?.summary.balance).toBe(10 * K);
+      expect(await getNetWorth(db)).toMatchObject({ inHand: before.inHand, savings: before.savings, total: before.total });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('9. Activity shows account withdrawals, moves, corrections and investment events (no duplicates)', async () => {
+    const db = await createTestDb();
+    try {
+      const now = new Date();
+      const today = toISODate(now);
+      const yesterday = toISODate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+      const sbi = await savePot(db, { name: 'SBI', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      const cash = await savePot(db, { name: 'Cash', emoji: '💵', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: sbi, amount: 10 * K, date: yesterday });
+      await addPotMove(db, { kind: 'set', pot_id: sbi, amount: 12 * K, date: today });
+      await addPotMove(db, { kind: 'withdraw', pot_id: sbi, amount: 1 * K, date: today });
+      await addPotMove(db, { kind: 'transfer', pot_id: sbi, to_pot_id: cash, amount: 2 * K, date: today });
+      await saveInvestment(
+        db,
+        { name: 'FD', kind: 'fd', amount: 5 * K, rate_bp: 700, compounding: 'quarterly', start_date: today, maturity_date: '2028-01-01' },
+        { funding: sbi }
+      );
+
+      const fmt = (m: number) => `₹${m / 100}`;
+      const all = await listActivity(db, undefined, fmt);
+      const moves = all.flatMap((i) => (i.kind === 'move' ? [i.move] : []));
+      const titles = moves.map((m) => m.title);
+
+      expect(titles).toEqual(
+        expect.arrayContaining(['Withdrawn from 🏦 SBI', '🏦 SBI → 💵 Cash', '🏦 SBI balance corrected', '🏦 Opened FD'])
+      );
+      // Today's correction: ₹10,000 → ₹12,000.
+      expect(moves.find((m) => m.title === '🏦 SBI balance corrected' && m.date === today)?.detail).toBe('+₹2000 difference');
+      // The FD's own account withdrawal isn't listed separately — the "Opened" entry says where it came from.
+      expect(moves.find((m) => m.title === '🏦 Opened FD')?.detail).toBe('from 🏦 SBI');
+      expect(moves.filter((m) => m.title.startsWith('Withdrawn')).length).toBe(1);
+
+      // Filters: Moves = only these; Spend = no moves.
+      expect((await listActivity(db, 'moves', fmt)).every((i) => i.kind === 'move')).toBe(true);
+      expect((await listActivity(db, 'expense', fmt)).some((i) => i.kind === 'move')).toBe(false);
     } finally {
       db.close();
     }

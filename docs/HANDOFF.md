@@ -48,15 +48,16 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 | **Today** | Greeting (streak badge only after 3 logged days), **Getting started** checklist (6 steps with a one-line "why", ✕ to hide, re-show from Settings → More), "left to spend today" (ⓘ), Needs/Wants/Saved tiles (only with a plan), daily spend chart (only after 7 days of data), **Ask Vault** card → coach, nightly check-in, bills due, today's activity, floating **+** | `app/(tabs)/index.tsx`, `hooks/use-today.ts`, `components/getting-started.tsx`, `domain/checklist.ts`, `db/checklist-repo.ts` |
 | **Friendliness rules** (owner, 2026-12-03) | Plain words: savings pots are shown as **"accounts"** (code/DB still say `pot`), "In hand" is shown as **"Spending money"**, "cycle" is shown as **"month"/"week"**. Small **ⓘ** (`components/info-button.tsx`, `SectionTitle info=`) opens a 1–2 sentence popup. Empty sections are one line ("Add your first …"). Keep all help text **short but clear**. One way to add money: + → Income; for a monthly salary with no plan yet Vault asks "Is this your salary? Plan it" and the plan **replaces** that income entry (`fromTx` param, no double count). | `pay/after-income.ts`, `app/payday.tsx` |
 | **Quick log** | Form sheet (the + button): **Spend / Income only** (owner decision 2026-12-03 — saving is done from the Savings tab: "Put money into savings", pot → Add, goal → + Add savings). Type `tea 30`, category chips | `app/quick-log.tsx`, `domain/quick-parse.ts` |
-| **Plan tab** | Cycle switcher, Needs/Wants/Savings donut, totals, bills, weekly review, spending by category | `app/(tabs)/plan.tsx` |
+| **Plan tab** | Cycle switcher (‹ › arrows; **tap the bar → month list** grouped by year with spent/saved per month, from the first entry — `components/period-sheet.tsx`, `periodsSince`, `getPeriodTotals`), Needs/Wants/Savings donut, totals, bills, weekly review, spending by category | `app/(tabs)/plan.tsx` |
 | **Savings tab** | **Total money** card (Spending money / Savings / Invested, ⓘ) + **Put money into savings** button, **Where it's kept** (savings accounts), savings-over-time chart (after 7 days of data), goals, investments | `app/(tabs)/goals.tsx` |
 | **Total money** | In hand + Savings + Investments; "Money in hand" screen sets the opening balance from a real bank balance | `domain/net-worth.ts`, `db/net-worth-repo.ts`, `app/balance.tsx` |
-| **Savings pots** | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to In hand, not income) / Move between pots / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
+| **Savings pots** (shown as "accounts") | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to spending money, not income) / **Spend** (pay straight from the account) / Move between accounts / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
 | **Goals** | Target, optional date, "₹X/month to make it", add savings to goal | `app/goal*.tsx`, `db/goals-repo.ts` |
 | **Investments** | FD/RD/PPF/savings a/c/MF/SIP/gold/other; compound interest (daily…yearly/simple), maturity value, top-ups, manual market value, renew/close, delete with optional undo; "Where did the money come from?" (already invested / this month's money / a pot) | `domain/investments.ts`, `db/investments-repo.ts`, `app/investment*.tsx` |
 | **Bills** | Monthly bills, due-day checklist, mark paid → expense; reserved out of daily budget | `app/bill*.tsx`, `db/bills-repo.ts` |
 | **Streak & check-in** | Day counts if anything logged or checked in ("no spend today" is valid); calendar | `domain/streak.ts`, `app/streak.tsx` |
 | **Weekly review** | Week income/spent/net, days on budget | `app/week.tsx` |
+| **Activity** | One timeline of everything that moved money: transactions **plus** account withdrawals, moves between accounts, balance corrections (with the +/− difference) and investment events (opened — with where the money came from, top-ups, closed/renewed). Filters: All · Spend · Income · Savings (incl. moves) · **Moves**. An investment's funding withdrawal is shown on its "Opened" entry, not twice | `app/(tabs)/activity.tsx`, `db/activity-repo.ts`, `components/move-row.tsx` |
 | **Settings** | Grouped: **Money** (how I get paid, payday, plan/log pay, daily budget, bills, categories, currency) · **Reminders** · **Security** · **Backup** (Google Drive, file) · **More** (show Getting started again, version) | `app/settings.tsx` |
 | **Ask Vault (coach)** | Offline insight engine — chips + typed questions answered from SQL (no LLM). Opened from the Ask Vault card on Today (not a tab) | `domain/insights.ts`, `coach/snapshot.ts`, `app/coach.tsx` |
 | **Celebrations** | Confetti card once per milestone (goal reached, FD matured, 7/30/100/365-day streak) | `domain/milestones.ts`, `components/celebration.tsx` |
@@ -90,6 +91,10 @@ Total       = In hand + Savings + Investments
 Invariants (each has a test — keep them green):
 1. **Nothing is counted twice.** Moving money between places must never change Total.
 2. Pot **withdraw** = money back to In hand; it is **not income**.
+2b. **Spend from an account** (pot screen → Spend, owner decision 2026-12-04) = an `expense` transaction with
+   `pot_id` set (no pot_move). It counts like any spend (today's budget, Needs/Wants) **and** as a pot
+   withdrawal (`potTotals.withdrawals` includes it, pot flows treat it as `withdraw`), so Spending money is
+   unchanged and only Savings drops. Edit/delete the spend in Activity → the account follows automatically.
 3. Pot **transfer** changes nothing in totals. Assigning savings to a pot changes nothing.
 4. Pot **correct balance** (`set`) only changes Savings, by the difference.
 5. Investment funding: *already invested* → nothing else changes; *this month's money* → a

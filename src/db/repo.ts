@@ -3,9 +3,10 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import type { Category, Totals, TransactionInput, TransactionWithCategory, TxType } from './types';
 
 const TX_SELECT = `
-  SELECT t.*, c.name AS category_name
+  SELECT t.*, c.name AS category_name, p.name AS pot_name
   FROM transactions t
   JOIN categories c ON c.id = t.category_id
+  LEFT JOIN pots p ON p.id = t.pot_id
 `;
 
 export type DateRange = { from?: string; to?: string };
@@ -66,7 +67,8 @@ export async function createTransaction(db: SQLiteDatabase, input: TransactionIn
     input.note,
     input.date,
     input.type === 'saving' ? (input.goal_id ?? null) : null,
-    input.type === 'saving' ? (input.pot_id ?? null) : null
+    // Savings: the account it's kept in. Spends: the account it was paid from (null = spending money).
+    input.type === 'saving' || input.type === 'expense' ? (input.pot_id ?? null) : null
   );
   return res.lastInsertRowId;
 }
@@ -75,7 +77,7 @@ export async function updateTransaction(db: SQLiteDatabase, id: number, input: T
   await db.runAsync(
     `UPDATE transactions
      SET type = ?, category_id = ?, amount = ?, note = ?, date = ?, goal_id = ?,
-         pot_id = CASE WHEN ? = 'saving' THEN COALESCE(?, CASE WHEN ? THEN NULL ELSE pot_id END) ELSE NULL END,
+         pot_id = CASE WHEN ? IN ('saving', 'expense') THEN COALESCE(?, CASE WHEN ? THEN NULL ELSE pot_id END) ELSE NULL END,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      WHERE id = ?`,
     input.type,

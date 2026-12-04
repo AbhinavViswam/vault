@@ -10,6 +10,7 @@ import {
   initAppLock,
   phoneHasScreenLock,
   setPin,
+  biometricErrorMessage,
   unlockWithBiometrics,
   useLockState,
   verifyWithPhoneLock,
@@ -67,6 +68,11 @@ export function LockScreen({ initialMode = 'pin' }: { initialMode?: Mode }) {
     });
   }, [lock.biometric]);
 
+  async function tryFingerprint() {
+    const res = await unlockWithBiometrics();
+    if (!res.ok) setError(biometricErrorMessage(res.error));
+  }
+
   async function onPin(pin: string) {
     const res = await checkPin(pin);
     if (res.ok) return;
@@ -106,7 +112,7 @@ export function LockScreen({ initialMode = 'pin' }: { initialMode?: Mode }) {
             disabled={blocked}
             resetKey={reset}
             onComplete={onPin}
-            extraKey={canBio ? { icon: 'fingerprint', label: 'Unlock with fingerprint', onPress: () => unlockWithBiometrics() } : undefined}
+            extraKey={canBio ? { icon: 'fingerprint', label: 'Unlock with fingerprint', onPress: tryFingerprint } : undefined}
           />
         )}
       </View>

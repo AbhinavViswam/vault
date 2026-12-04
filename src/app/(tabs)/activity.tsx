@@ -7,27 +7,30 @@ import { AddFab } from '@/components/fab';
 import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import { ScreenTitle, SettingsButton } from '@/components/screen-title';
+import { MoveRow } from '@/components/move-row';
 import { TransactionRow } from '@/components/transaction-row';
-import { listTransactions } from '@/db/repo';
+import { listActivity, type ActivityFilter, type ActivityItem } from '@/db/activity-repo';
 import { useQuery } from '@/db/store';
-import { TX_TYPES, TX_TYPE_LABEL, type TransactionWithCategory, type TxType } from '@/db/types';
+import { TX_TYPES, TX_TYPE_LABEL } from '@/db/types';
 import { useCurrency } from '@/hooks/use-currency';
 import { formatDay } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 
-type Day = { date: string; txs: TransactionWithCategory[]; spent: number };
+type Day = { date: string; items: ActivityItem[]; spent: number };
 
-function groupByDay(txs: TransactionWithCategory[]) {
+const itemDate = (i: ActivityItem) => (i.kind === 'tx' ? i.tx.date : i.move.date);
+
+function groupByDay(items: ActivityItem[]) {
   const days: Day[] = [];
-  for (const tx of txs) {
+  for (const item of items) {
     let last = days[days.length - 1];
-    if (!last || last.date !== tx.date) {
-      last = { date: tx.date, txs: [], spent: 0 };
+    if (!last || last.date !== itemDate(item)) {
+      last = { date: itemDate(item), items: [], spent: 0 };
       days.push(last);
     }
-    last.txs.push(tx);
-    if (tx.type === 'expense') last.spent += tx.amount;
+    last.items.push(item);
+    if (item.kind === 'tx' && item.tx.type === 'expense') last.spent += item.tx.amount;
   }
   return days;
 }
@@ -35,23 +38,26 @@ function groupByDay(txs: TransactionWithCategory[]) {
 export default function ActivityScreen() {
   // The filter lives in the URL so other screens can deep-link into it.
   const params = useLocalSearchParams<{ type?: string }>();
-  const type = TX_TYPES.find((t) => t === params.type);
+  const type: ActivityFilter = params.type === 'moves' ? 'moves' : TX_TYPES.find((t) => t === params.type);
   const currency = useCurrency();
   const colors = usePalette();
 
-  const { data } = useQuery(`activity:${type ?? 'all'}`, (db) => listTransactions(db, { type }));
+  const { data } = useQuery(`activity:${type ?? 'all'}`, (db) =>
+    listActivity(db, type, (m) => formatMoney(m, currency))
+  );
   const days = groupByDay(data ?? []);
 
   const tabBarHeight = useFloatingBarHeight();
-  const filters: { value: TxType | undefined; label: string }[] = [
+  const filters: { value: ActivityFilter; label: string }[] = [
     { value: undefined, label: 'All' },
     ...TX_TYPES.map((t) => ({ value: t, label: TX_TYPE_LABEL[t] })),
+    { value: 'moves', label: 'Moves' },
   ];
 
   return (
     <SafeAreaView edges={['top']} className="flex-1 bg-canvas dark:bg-neutral-950">
       <ScreenTitle title="Activity" right={<SettingsButton />} />
-      <View className="flex-row gap-2 px-5 pb-3 pt-3">
+      <View className="flex-row flex-wrap gap-2 px-5 pb-3 pt-3">
         {filters.map((f) => {
           const on = f.value === type;
           return (
@@ -81,9 +87,13 @@ export default function ActivityScreen() {
               )}
             </View>
             <Card className="mx-5 overflow-hidden">
-              {item.txs.map((tx) => (
-                <TransactionRow key={tx.id} tx={tx} currency={currency} showDate={false} />
-              ))}
+              {item.items.map((i) =>
+                i.kind === 'tx' ? (
+                  <TransactionRow key={`tx${i.tx.id}`} tx={i.tx} currency={currency} showDate={false} />
+                ) : (
+                  <MoveRow key={i.move.key} move={i.move} currency={currency} />
+                )
+              )}
             </Card>
           </View>
         )}

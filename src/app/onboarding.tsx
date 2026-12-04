@@ -22,7 +22,7 @@ import { ordinal, toISODate } from '@/lib/dates';
 import { CURRENCIES, DEFAULT_CURRENCY, formatMoney, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { getReminderSettings, setCheckinReminder } from '@/notifications/reminders';
-import { biometricSupport, setBiometricUnlock, useLockState } from '@/security/app-lock';
+import { biometricErrorMessage, biometricSupport, setBiometricUnlock, useLockState } from '@/security/app-lock';
 import { promptDriveConnectResult } from '@/sync/prompts';
 import { connectGoogleDrive } from '@/sync/sync';
 
@@ -484,7 +484,11 @@ function Protect({ onNext }: { onNext: () => void }) {
           done={lock.biometric}
           doneText="Fingerprint on"
           action="Use fingerprint"
-          onPress={() => setBiometricUnlock(true)}
+          onPress={async () => {
+            const res = await setBiometricUnlock(true);
+            const reason = res.ok ? null : biometricErrorMessage(res.error);
+            if (reason) showAlert('Fingerprint not turned on', reason);
+          }}
         />
       )}
     </Page>

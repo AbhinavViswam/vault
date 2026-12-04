@@ -82,7 +82,8 @@ export type PotMove = {
   created_at: string;
 };
 
-export type TransactionWithCategory = Transaction & { category_name: string };
+/** `pot_name`: the savings account a saving is kept in, or that a spend was paid from. */
+export type TransactionWithCategory = Transaction & { category_name: string; pot_name: string | null };
 
 export type TransactionInput = {
   type: TxType;

@@ -231,3 +231,25 @@ export async function savePaydayPlan(db: SQLiteDatabase, input: PaydayInput) {
 export async function deletePlan(db: SQLiteDatabase, planId: number) {
   await db.runAsync('DELETE FROM budget_plans WHERE id = ?', planId);
 }
+
+/** Spent and saved in each period (for the Plan tab's month list). Same order as `periods`. */
+export async function getPeriodTotals(db: SQLiteDatabase, periods: Cycle[]) {
+  if (periods.length === 0) return [];
+  const oldest = periods[periods.length - 1].start;
+  const rows = await db.getAllAsync<{ date: string; type: 'expense' | 'saving'; total: number }>(
+    `SELECT date, type, SUM(amount) AS total FROM transactions
+     WHERE type IN ('expense', 'saving') AND date >= ?
+     GROUP BY date, type`,
+    oldest
+  );
+  return periods.map((p) => {
+    let spent = 0;
+    let saved = 0;
+    for (const r of rows) {
+      if (r.date < p.start || r.date > p.end) continue;
+      if (r.type === 'expense') spent += r.total;
+      else saved += r.total;
+    }
+    return { period: p, spent, saved };
+  });
+}

@@ -10,6 +10,7 @@ import { AddFab } from '@/components/fab';
 import { useFloatingBarHeight } from '@/components/floating-tab-bar';
 import { Icon } from '@/components/icon';
 import { InfoButton } from '@/components/info-button';
+import { PeriodSheet } from '@/components/period-sheet';
 import { ScreenTitle, SectionTitle, SettingsButton } from '@/components/screen-title';
 import { TransactionRow } from '@/components/transaction-row';
 import { listBillOccurrences } from '@/db/bills-repo';
@@ -30,6 +31,7 @@ export default function PlanScreen() {
   const currency = useCurrency();
   const colors = usePalette();
   const [offset, setOffset] = useState(0);
+  const [pickingMonth, setPickingMonth] = useState(false);
   const { cycle, isCurrent, schedule } = useCycle(offset);
   const earned = isEarned(schedule.frequency);
   const words = payWords(schedule.frequency);
@@ -84,12 +86,21 @@ export default function PlanScreen() {
             className="h-9 w-9 items-center justify-center rounded-full active:bg-brand-soft">
             <Icon name="chevron_left" size={24} color={colors.brand} />
           </Pressable>
-          <View className="items-center">
-            <Text className="text-base font-semibold text-ink dark:text-neutral-100">{formatCycle(cycle)}</Text>
+          <Pressable
+            onPress={() => setPickingMonth(true)}
+            accessibilityLabel={`Choose a ${words.period}`}
+            className="flex-1 items-center rounded-xl py-0.5 active:bg-brand-soft">
+            <View className="flex-row items-center gap-1">
+              <Text className="text-base font-semibold text-ink dark:text-neutral-100">
+                {formatCycle(cycle)}
+                {isCurrent ? '' : ` ${cycle.start.slice(0, 4)}`}
+              </Text>
+              <Icon name="expand_more" size={18} color={colors.textMuted} />
+            </View>
             <Text className="text-xs text-muted">
               {isCurrent ? `${left} ${left === 1 ? 'day' : 'days'} left` : `Past ${words.period}`}
             </Text>
-          </View>
+          </Pressable>
           <Pressable
             hitSlop={8}
             disabled={isCurrent}
@@ -303,6 +314,15 @@ export default function PlanScreen() {
           </Card>
         </View>
       </ScrollView>
+      <PeriodSheet
+        visible={pickingMonth}
+        schedule={schedule}
+        selected={-offset}
+        currency={currency}
+        title={`Choose a ${words.period}`}
+        onSelect={(back) => setOffset(-back)}
+        onClose={() => setPickingMonth(false)}
+      />
       <AddFab />
     </SafeAreaView>
   );

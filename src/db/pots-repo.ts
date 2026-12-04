@@ -10,26 +10,37 @@ import type { Pot, PotMove } from './types';
 export type PotEntry =
   | { kind: 'deposit'; id: number; date: string; amount: number; note: string }
   | { kind: 'withdraw' | 'set'; id: number; date: string; amount: number; note: string }
+  /** A spend paid straight from the account (an expense transaction with this pot_id). */
+  | { kind: 'spent'; id: number; date: string; amount: number; note: string }
   | { kind: 'transfer-in' | 'transfer-out'; id: number; date: string; amount: number; note: string; otherPot: string };
 
 export type PotView = Pot & { summary: PotSummary; flows: PotFlow[]; extra: number };
 
 export type PotInput = { name: string; emoji: string; rate_bp: number; compounding: Compounding };
 
+type TxFlow = { id: number; pot_id: number; date: string; amount: number; note: string; created_at: string };
+
 async function loadFlows(db: SQLiteDatabase) {
-  const [deposits, moves] = await Promise.all([
-    db.getAllAsync<{ id: number; pot_id: number; date: string; amount: number; note: string; created_at: string }>(
+  const [deposits, spends, moves] = await Promise.all([
+    db.getAllAsync<TxFlow>(
       "SELECT id, pot_id, date, amount, note, created_at FROM transactions WHERE type = 'saving' AND pot_id IS NOT NULL"
+    ),
+    db.getAllAsync<TxFlow>(
+      "SELECT id, pot_id, date, amount, note, created_at FROM transactions WHERE type = 'expense' AND pot_id IS NOT NULL"
     ),
     db.getAllAsync<PotMove>('SELECT * FROM pot_moves ORDER BY date, id'),
   ]);
-  return { deposits, moves };
+  return { deposits, spends, moves };
 }
 
 function flowsFor(potId: number, data: Awaited<ReturnType<typeof loadFlows>>): PotFlow[] {
   const flows: PotFlow[] = data.deposits
     .filter((d) => d.pot_id === potId)
     .map((d) => ({ kind: 'deposit', date: d.date, amount: d.amount, seq: d.created_at }));
+  // Spent straight from the account: same effect on its balance as a withdrawal.
+  for (const sp of data.spends) {
+    if (sp.pot_id === potId) flows.push({ kind: 'withdraw', date: sp.date, amount: sp.amount, seq: sp.created_at });
+  }
   for (const m of data.moves) {
     if (m.kind === 'transfer') {
       if (m.pot_id === potId) flows.push({ kind: 'transfer-out', date: m.date, amount: m.amount, seq: m.created_at });
@@ -61,13 +72,19 @@ export async function getPot(db: SQLiteDatabase, id: number) {
   return (await listPots(db, { includeArchived: true })).find((p) => p.id === id) ?? null;
 }
 
-/** For "Total money": all withdrawals, and interest/corrections across pots. */
+/**
+ * For "Total money": all money taken out of accounts (withdrawals + spends paid from an account),
+ * and interest/corrections across accounts. A spend from an account is an expense (lowers
+ * spending money) *and* a withdrawal (adds it back there) — net effect: only Savings drops.
+ */
 export async function potTotals(db: SQLiteDatabase) {
   const pots = await listPots(db, { includeArchived: true });
-  const withdrawals = await db.getFirstAsync<{ total: number | null }>(
-    "SELECT SUM(amount) AS total FROM pot_moves WHERE kind = 'withdraw'"
+  const out = await db.getFirstAsync<{ total: number | null }>(
+    `SELECT (SELECT COALESCE(SUM(amount), 0) FROM pot_moves WHERE kind = 'withdraw')
+          + (SELECT COALESCE(SUM(t.amount), 0) FROM transactions t JOIN pots p ON p.id = t.pot_id
+             WHERE t.type = 'expense') AS total`
   );
-  return { withdrawals: withdrawals?.total ?? 0, extra: pots.reduce((t, p) => t + p.extra, 0) };
+  return { withdrawals: out?.total ?? 0, extra: pots.reduce((t, p) => t + p.extra, 0) };
 }
 
 /** Savings entries that aren't in any pot yet (excluding ones that paid for an investment). */
@@ -147,10 +164,15 @@ export function removePotMove(db: SQLiteDatabase, id: number) {
 
 /** A pot's history, newest first. */
 export async function potHistory(db: SQLiteDatabase, potId: number): Promise<PotEntry[]> {
-  const [deposits, moves, pots] = await Promise.all([
+  const [deposits, spends, moves, pots] = await Promise.all([
     db.getAllAsync<{ id: number; date: string; amount: number; note: string; category: string; created_at: string }>(
       `SELECT t.id, t.date, t.amount, t.note, c.name AS category, t.created_at FROM transactions t JOIN categories c ON c.id = t.category_id
        WHERE t.type = 'saving' AND t.pot_id = ?`,
+      potId
+    ),
+    db.getAllAsync<{ id: number; date: string; amount: number; note: string; category: string; created_at: string }>(
+      `SELECT t.id, t.date, t.amount, t.note, c.name AS category, t.created_at FROM transactions t JOIN categories c ON c.id = t.category_id
+       WHERE t.type = 'expense' AND t.pot_id = ?`,
       potId
     ),
     db.getAllAsync<PotMove>('SELECT * FROM pot_moves WHERE pot_id = ? OR to_pot_id = ?', potId, potId),
@@ -167,6 +189,9 @@ export async function potHistory(db: SQLiteDatabase, potId: number): Promise<Pot
       note: d.note || d.category,
     },
   }));
+  for (const s of spends) {
+    entries.push({ seq: s.created_at, entry: { kind: 'spent', id: s.id, date: s.date, amount: s.amount, note: s.note || s.category } });
+  }
   for (const m of moves) {
     if (m.kind === 'transfer') {
       const out = m.pot_id === potId;

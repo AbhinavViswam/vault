@@ -26,7 +26,7 @@ export default function PotScreen() {
   const go = (mode: string) => router.push({ pathname: '/pot-move', params: { id, mode } });
 
   function onEntryPress(e: PotEntry) {
-    if (e.kind === 'deposit') {
+    if (e.kind === 'deposit' || e.kind === 'spent') {
       router.push({ pathname: '/transaction', params: { id: String(e.id) } });
       return;
     }
@@ -74,6 +74,7 @@ export default function PotScreen() {
         <View className="flex-row gap-3">
           <Action icon="add" label="Add" color="#2563eb" onPress={() => go('add')} />
           <Action icon="arrow_downward" label="Withdraw" color="#16a34a" onPress={() => go('withdraw')} />
+          <Action icon="shopping_bag" label="Spend" color="#e11d48" onPress={() => go('spend')} />
           <Action icon="swap_horiz" label="Move" color={colors.brand} onPress={() => go('transfer')} />
           <Action icon="fact_check" label="Correct" color="#d97706" onPress={() => go('set')} />
         </View>
@@ -104,7 +105,7 @@ export default function PotScreen() {
           </Card>
         )}
         <Text className="text-xs leading-5 text-muted">
-          Tap a deposit to edit it. Tap a withdrawal, move or correction to remove it.
+          Tap a deposit or spend to edit it. Tap a withdrawal, move or correction to remove it.
         </Text>
       </ScrollView>
     </>
@@ -128,6 +129,8 @@ function entryTitle(e: PotEntry) {
       return e.note || 'Saved';
     case 'withdraw':
       return 'Withdrawn to spend';
+    case 'spent':
+      return `Spent · ${e.note}`;
     case 'transfer-in':
       return `From ${e.otherPot}`;
     case 'transfer-out':
@@ -140,6 +143,7 @@ function entryTitle(e: PotEntry) {
 function entryColor(e: PotEntry) {
   if (e.kind === 'deposit' || e.kind === 'transfer-in') return 'text-saving';
   if (e.kind === 'set') return 'text-ink';
+  if (e.kind === 'spent') return 'text-expense';
   return 'text-muted';
 }
 

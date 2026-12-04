@@ -31,9 +31,11 @@ export function TransactionRow({ tx, currency, showDate = true }: Props) {
         <Text className="text-base font-semibold text-ink dark:text-neutral-50" numberOfLines={1}>
           {note || tx.category_name}
         </Text>
-        {(note || showDate) && (
+        {(note || showDate || (tx.type === 'expense' && tx.pot_name)) && (
           <Text className="text-sm text-muted" numberOfLines={1}>
-            {[note ? tx.category_name : null, showDate ? formatDay(tx.date) : null].filter(Boolean).join(' · ')}
+            {[note ? tx.category_name : null, tx.type === 'expense' && tx.pot_name ? `from ${tx.pot_name}` : null, showDate ? formatDay(tx.date) : null]
+              .filter(Boolean)
+              .join(' · ')}
           </Text>
         )}
       </View>

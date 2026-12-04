@@ -104,7 +104,7 @@ function TransactionForm({
         note: note.trim(),
         date,
         goal_id: goalId,
-        pot_id: type === 'saving' ? potId : null,
+        pot_id: type === 'saving' || type === 'expense' ? potId : null,
       };
       let newId: number | null = null;
       if (existing) await updateTransaction(db, existing.id, input);
@@ -221,6 +221,10 @@ function TransactionForm({
       )}
 
       {type === 'saving' && <PotPicker value={potId} onChange={setPotId} />}
+      {/* Only for spends that were paid from a savings account — normal spends stay uncluttered. */}
+      {type === 'expense' && existing?.type === 'expense' && existing.pot_id !== null && (
+        <PotPicker mode="expense" value={potId} onChange={setPotId} />
+      )}
 
       <Field label="Date">
         <Pressable

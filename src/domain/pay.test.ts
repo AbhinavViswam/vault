@@ -6,6 +6,7 @@ import {
   nextPayday,
   parseSplit,
   periodFor,
+  periodsSince,
   shiftPeriod,
   suggestedSaving,
   type PaySchedule,
@@ -91,5 +92,25 @@ describe('parseSplit', () => {
     expect(parseSplit('60/20/30')).toBeNull();
     expect(parseSplit('abc')).toBeNull();
     expect(parseSplit(null)).toBeNull();
+  });
+});
+
+describe('periodsSince (Plan month list)', () => {
+  it('lists every pay month from the first entry to now, newest first', () => {
+    const m = sched('monthly', { paydayDay: 6 });
+    const list = periodsSince('2026-09-20', d('2026-12-03'), m);
+    expect(list).toEqual([
+      { start: '2026-11-06', end: '2026-12-05' },
+      { start: '2026-10-06', end: '2026-11-05' },
+      { start: '2026-09-06', end: '2026-10-05' },
+    ]);
+  });
+  it('just the current one when nothing is logged yet', () => {
+    expect(periodsSince(null, d('2026-12-03'), sched('daily'))).toEqual([{ start: '2026-12-01', end: '2026-12-31' }]);
+  });
+  it('crosses years and respects the cap', () => {
+    const list = periodsSince('2020-01-01', d('2026-12-03'), sched('daily'), 24);
+    expect(list).toHaveLength(24);
+    expect(list[12]).toEqual({ start: '2025-12-01', end: '2025-12-31' });
   });
 });

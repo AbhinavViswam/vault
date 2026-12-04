@@ -74,6 +74,22 @@ export function shiftPeriod(period: Cycle, offset: number, s: PaySchedule): Cycl
 }
 
 /**
+ * Every budget period from the one containing `first` (the first thing ever logged) up to the
+ * current one — newest first, so index = how many periods back (offset −i). Capped at `max`.
+ */
+export function periodsSince(first: string | null, now: Date, s: PaySchedule, max = 120): Cycle[] {
+  const current = periodFor(now, s);
+  const out = [current];
+  if (!first) return out;
+  let p = current;
+  while (out.length < max && p.start > first) {
+    p = shiftPeriod(p, -1, s);
+    out.push(p);
+  }
+  return out;
+}
+
+/**
  * How many days today's leftover spending money must last.
  * Daily wages: just today — tomorrow's work brings tomorrow's money.
  */
