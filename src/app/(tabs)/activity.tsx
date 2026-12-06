@@ -42,7 +42,7 @@ export default function ActivityScreen() {
   const currency = useCurrency();
   const colors = usePalette();
 
-  const { data } = useQuery(`activity:${type ?? 'all'}`, (db) =>
+  const { data, stale } = useQuery(`activity:${type ?? 'all'}`, (db) =>
     listActivity(db, type, (m) => formatMoney(m, currency))
   );
   const days = groupByDay(data ?? []);
@@ -74,6 +74,7 @@ export default function ActivityScreen() {
         })}
       </View>
       <FlatList
+        style={{ opacity: stale ? 0.35 : 1 }} // previous filter's rows, until the new list loads
         data={days}
         keyExtractor={(d) => d.date}
         contentContainerClassName="gap-4 pt-1"

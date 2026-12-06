@@ -6,7 +6,8 @@ import { ScrollView, Text, View } from 'react-native';
 
 import { getCustomDailyBudget, setCustomDailyBudget } from '@/db/daily-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
-import { minorToInput, parseMoney } from '@/lib/money';
+import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
+import { useCurrency } from '@/hooks/use-currency';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
 import type { PayFrequency } from '@/domain/pay';
@@ -33,6 +34,7 @@ function DailyBudgetForm({ custom }: { custom: number | null }) {
   const db = useSQLiteContext();
   const colors = usePalette();
   const schedule = usePaySchedule();
+  const currency = useCurrency();
   const [auto, setAuto] = useState(custom === null);
   const [text, setText] = useState(custom ? minorToInput(custom) : '300');
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +60,7 @@ function DailyBudgetForm({ custom }: { custom: number | null }) {
         <Text className="text-sm text-muted">
           {auto
             ? AUTO_TEXT[schedule.frequency]
-            : 'A fixed amount every day, like ₹300/day — simple and strict.'}
+            : `A fixed amount every day, like ${formatMoney(30000, currency)}/day — simple and strict.`}
         </Text>
       </View>
 

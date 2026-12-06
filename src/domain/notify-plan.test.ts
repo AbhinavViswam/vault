@@ -1,9 +1,10 @@
+import { FRIENDLY, friendlyFor } from './friendly';
 import { describe, expect, it } from '@jest/globals';
 
 import { instantAlerts, limitPerDay, planNotifications, tomorrowBudget, type PlanInput, type Planned } from './notify-plan';
 
 const fmt = (m: number) => `₹${m / 100}`;
-const all = { habits: true, spending: true, good: true, money: true };
+const all = { habits: true, spending: true, good: true, money: true, friendly: true };
 
 function input(over: Partial<PlanInput> = {}): PlanInput {
   return {
@@ -46,7 +47,9 @@ describe('planNotifications', () => {
   });
 
   it('skips the log reminder once something is logged today', () => {
-    expect(ids(planNotifications(input({ streak: { current: 4, loggedToday: true } })))).not.toContain('log-2026-12-02');
+    // The evening reminder always comes — with different words once something is logged.
+    const logged = planNotifications(input({ streak: { current: 4, loggedToday: true } }));
+    expect(logged.find((n) => n.id === 'log-2026-12-02')?.title).toBe('Anything else today? 🧾');
   });
 
   it('warns about a streak only when it is at risk', () => {
@@ -61,7 +64,7 @@ describe('planNotifications', () => {
   });
 
   it('respects turned-off groups', () => {
-    const list = planNotifications(input({ groups: { habits: false, spending: false, good: false, money: false } }));
+    const list = planNotifications(input({ groups: { habits: false, spending: false, good: false, money: false, friendly: false } }));
     expect(list).toHaveLength(0);
   });
 
@@ -176,6 +179,26 @@ describe('planNotifications', () => {
   });
 });
 
+describe('friendly nudges', () => {
+  it('one a day at noon, outside the 3-a-day limit, switchable', () => {
+    // Already 3 sent today — the friendly nudge still comes.
+    const list = planNotifications(input({ sentToday: 3 }));
+    const f = list.find((n) => n.id === 'friendly-2026-12-02');
+    expect(f?.at.getHours()).toBe(12);
+    expect(f?.group).toBe('friendly');
+    expect(list.filter((n) => n.id.startsWith('friendly-')).length).toBe(2); // today + tomorrow
+    const off = planNotifications(input({ groups: { ...all, friendly: false } }));
+    expect(off.some((n) => n.id.startsWith('friendly-'))).toBe(false);
+  });
+
+  it('a different message each day, cycling through all of them', () => {
+    expect(friendlyFor('2026-12-02')).not.toEqual(friendlyFor('2026-12-03'));
+    const seen = new Set<string>();
+    for (let d = 1; d <= FRIENDLY.length; d++) seen.add(friendlyFor(`2027-01-${String(d).padStart(2, '0')}`).title);
+    expect(seen.size).toBe(FRIENDLY.length);
+  });
+});
+
 describe('limitPerDay', () => {
   const n = (id: string, priority: number, critical = false): Planned => ({
     id,
@@ -197,7 +220,9 @@ describe('limitPerDay', () => {
 });
 
 it('estimates tomorrow’s budget from what is left', () => {
-  expect(tomorrowBudget({ customDaily: null, todayBudget: 50_000, daysLeft: 10, spentToday: 20_000 })).toBe(53_333);
+  expect(tomorrowBudget({ customDaily: null, todayBudget: 50_000, daysLeft: 10, spentToday: 20_000 })).toBe(53_300); // whole rupees, like Today
+  // When Today's own figure is passed in, the notification uses exactly that.
+  expect(tomorrowBudget({ customDaily: null, todayBudget: 50_000, daysLeft: 10, spentToday: 0, tomorrowBudget: 50_000 })).toBe(50_000);
   expect(tomorrowBudget({ customDaily: 30_000, todayBudget: 50_000, daysLeft: 10, spentToday: 0 })).toBe(30_000);
 });
 

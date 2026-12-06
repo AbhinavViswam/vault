@@ -1,10 +1,17 @@
 import { router } from 'expo-router';
+import { useEffect, useRef } from 'react';
 import { Text, View } from 'react-native';
 
 import { listPots } from '@/db/pots-repo';
 import { useQuery } from '@/db/store';
 
 import { Chip } from './chip';
+
+/** "+ New account" from a picker: pot-edit hands the new id back here, and the picker selects it. */
+let createdFromPicker: number | null = null;
+export function returnCreatedPot(id: number) {
+  createdFromPicker = id;
+}
 
 /**
  * Choose a savings account (optional). Savings: "Kept in". Spends: "Paid from" — where
@@ -20,6 +27,13 @@ export function PotPicker({
   mode?: 'saving' | 'expense';
 }) {
   const { data: pots } = useQuery('pots', (db) => listPots(db));
+  const waiting = useRef(false);
+  useEffect(() => {
+    if (!waiting.current || createdFromPicker === null || !pots?.some((p) => p.id === createdFromPicker)) return;
+    onChange(createdFromPicker);
+    createdFromPicker = null;
+    waiting.current = false;
+  }, [pots, onChange]);
   if (!pots) return null;
   return (
     <View className="gap-2">
@@ -35,7 +49,17 @@ export function PotPicker({
         {pots.map((p) => (
           <Chip key={p.id} label={`${p.emoji} ${p.name}`} selected={value === p.id} onPress={() => onChange(p.id)} />
         ))}
-        {mode === 'saving' && <Chip label="+ New account" selected={false} onPress={() => router.push('/pot-edit')} />}
+        {mode === 'saving' && (
+          <Chip
+            label="+ New account"
+            selected={false}
+            onPress={() => {
+              waiting.current = true;
+              createdFromPicker = null;
+              router.push({ pathname: '/pot-edit', params: { pick: '1' } });
+            }}
+          />
+        )}
       </View>
     </View>
   );

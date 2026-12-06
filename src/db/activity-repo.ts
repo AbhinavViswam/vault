@@ -144,7 +144,11 @@ export async function listMoneyMoves(db: SQLiteDatabase, fmt: (minor: number) =>
         seq: `${i.closed_at}~`,
         icon: i.renewed ? 'autorenew' : 'task_alt',
         title: `${info.emoji} ${i.name} ${i.renewed ? 'renewed' : 'closed'}`,
-        detail: i.renewed ? 'Rolled into a new one' : 'Money back to you (interest shows under Income)',
+        detail: i.renewed
+          ? 'Rolled into a new one'
+          : i.received !== null && i.received < s.invested
+            ? `Got back ${fmt(i.received)} · lost ${fmt(s.invested - i.received)}`
+            : 'Money back to you (interest shows under Income)',
         amount: s.invested,
         sign: '',
         href,

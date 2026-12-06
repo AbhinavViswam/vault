@@ -15,9 +15,7 @@ export default function StreakScreen() {
   const isThisMonth = range.from === monthRange(new Date()).from;
 
   const { data: logged } = useQuery('loggedDates', listLoggedDates);
-  const { data: checkins } = useQuery(`checkins:${range.from}`, (db) =>
-    listCheckins(db, range.from, range.to)
-  );
+  const { data: checkins } = useQuery(`checkins:${range.from}`, (db) => listCheckins(db, range.from, range.to));
 
   const days = new Set(logged ?? []);
   const streak = computeStreak(days, today);
@@ -28,9 +26,7 @@ export default function StreakScreen() {
       <View className="items-center gap-1 rounded-3xl bg-orange-500 p-6">
         <Text className="text-5xl">🔥</Text>
         <Text className="text-5xl font-bold text-white">{streak.current}</Text>
-        <Text className="text-base font-semibold text-white">
-          day logging streak
-        </Text>
+        <Text className="text-base font-semibold text-white">day logging streak</Text>
         <Text className="mt-1 text-sm text-white/85">
           Best: {streak.best} {streak.best === 1 ? 'day' : 'days'}
           {streak.loggedToday ? ' · today done ✓' : ' · log or check in today to keep it'}
@@ -39,13 +35,21 @@ export default function StreakScreen() {
 
       <View className="gap-3 rounded-2xl bg-white card-shadow p-4 dark:bg-neutral-900">
         <View className="flex-row items-center justify-between">
-          <Pressable hitSlop={12} onPress={() => setMonth((m) => addMonths(m, -1))}>
+          <Pressable
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Previous month"
+            onPress={() => setMonth((m) => addMonths(m, -1))}>
             <Text className="text-2xl text-brand">‹</Text>
           </Pressable>
-          <Text className="text-base font-semibold text-neutral-800 dark:text-neutral-200">
-            {formatMonth(month)}
-          </Text>
-          <Pressable hitSlop={12} disabled={isThisMonth} onPress={() => setMonth((m) => addMonths(m, 1))}>
+          <Text className="text-base font-semibold text-neutral-800 dark:text-neutral-200">{formatMonth(month)}</Text>
+          <Pressable
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel="Next month"
+            accessibilityState={{ disabled: isThisMonth }}
+            disabled={isThisMonth}
+            onPress={() => setMonth((m) => addMonths(m, 1))}>
             <Text className={`text-2xl ${isThisMonth ? 'text-neutral-300 dark:text-neutral-700' : 'text-brand'}`}>›</Text>
           </Pressable>
         </View>
@@ -76,18 +80,14 @@ export default function StreakScreen() {
                       }`}>
                       {Number(day.slice(8))}
                     </Text>
-                    {checked !== undefined && (
-                      <Text className="text-[9px] leading-[10px]">{checked ? '✓' : '·'}</Text>
-                    )}
+                    {checked !== undefined && <Text className="text-[9px] leading-[10px]">{checked ? '✓' : '·'}</Text>}
                   </View>
                 </View>
               );
             })}
           </View>
         ))}
-        <Text className="text-xs text-muted">
-          Orange = logged a spend or checked in. ✓ = said you stayed on budget.
-        </Text>
+        <Text className="text-xs text-muted">Orange = logged a spend or checked in. ✓ = said you stayed on budget.</Text>
       </View>
     </ScrollView>
   );

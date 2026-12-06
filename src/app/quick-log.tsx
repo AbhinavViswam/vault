@@ -17,6 +17,7 @@ import { formatMoney } from '@/lib/money';
 import { TYPE_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
 import { afterIncomeLogged } from '@/pay/after-income';
+import { useSaveGuard } from '@/hooks/use-save-guard';
 
 /** Saving is done from the Savings tab (pots & goals) — the + sheet is just for money in and out. */
 const TYPES: { type: TxType; label: string; placeholder: string }[] = [
@@ -26,6 +27,7 @@ const TYPES: { type: TxType; label: string; placeholder: string }[] = [
 
 /** The quick-add sheet behind the floating + button. */
 export default function QuickLogScreen() {
+  const { busy, guard } = useSaveGuard();
   const db = useSQLiteContext();
   const currency = useCurrency();
   const colors = usePalette();
@@ -49,6 +51,8 @@ export default function QuickLogScreen() {
   const canSave = parsed.amount !== null && category != null;
   const color = TYPE_COLOR[type];
   const meta = TYPES.find((t) => t.type === type)!;
+
+  const saveOnce = guard(save);
 
   async function save(addAnother: boolean) {
     if (!canSave || !category || parsed.amount === null) return;
@@ -111,7 +115,7 @@ export default function QuickLogScreen() {
               setText(t);
               setSaved(null);
             }}
-            onSubmitEditing={() => save(false)}
+            onSubmitEditing={() => saveOnce(false)}
             returnKeyType="done"
             autoCapitalize="none"
             autoCorrect={false}
@@ -164,7 +168,7 @@ export default function QuickLogScreen() {
 
       {saved && <Text className="text-sm font-medium text-income">✓ {saved}</Text>}
 
-      <AppButton label={parsed.amount ? `Save ${formatMoney(parsed.amount, currency)}` : 'Save'} disabled={!canSave} onPress={() => save(false)} />
+      <AppButton label={parsed.amount ? `Save ${formatMoney(parsed.amount, currency)}` : 'Save'} disabled={!canSave} busy={busy} onPress={() => saveOnce(false)} />
       <View className="flex-row justify-between">
         <Pressable hitSlop={8} onPress={() => save(true)} disabled={!canSave}>
           <Text className={`text-sm font-semibold ${canSave ? 'text-brand' : 'text-muted'}`}>Save & add another</Text>

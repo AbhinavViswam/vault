@@ -13,6 +13,8 @@ import { usePalette } from '@/lib/palette';
 import { useCurrency } from '@/hooks/use-currency';
 import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
+import { useSaveGuard } from '@/hooks/use-save-guard';
+import { RemovedNotice } from '@/components/removed-notice';
 
 const EMOJIS = ['🎯', '🏖️', '✈️', '🏍️', '🚗', '📱', '💻', '🏠', '💍', '🎓', '🛡️', '🎁'];
 
@@ -25,12 +27,14 @@ export default function GoalScreen() {
   return (
     <>
       <Stack.Screen options={{ title: goalId ? 'Edit goal' : 'New goal' }} />
-      {goal !== undefined && <GoalForm goal={goal} />}
+      {goalId && goal === null && <RemovedNotice what="This goal" />}
+      {goal !== undefined && !(goalId && goal === null) && <GoalForm goal={goal} />}
     </>
   );
 }
 
 function GoalForm({ goal }: { goal: GoalWithSaved | null }) {
+  const { busy, guard } = useSaveGuard();
   const db = useSQLiteContext();
   const colors = usePalette();
   const currency = useCurrency();
@@ -48,6 +52,8 @@ function GoalForm({ goal }: { goal: GoalWithSaved | null }) {
     paddingVertical: 12,
     width: '100%' as const,
   };
+
+  const saveOnce = guard(save);
 
   async function save() {
     const target = parseMoney(targetText);
@@ -86,6 +92,9 @@ function GoalForm({ goal }: { goal: GoalWithSaved | null }) {
             <Pressable
               key={e}
               onPress={() => setEmoji(e)}
+              accessibilityRole="button"
+              accessibilityLabel={`Icon ${e}`}
+              accessibilityState={{ selected: e === emoji }}
               className={`h-12 w-12 items-center justify-center rounded-2xl ${
                 e === emoji ? 'bg-brand-soft border-2 border-brand' : 'bg-white dark:bg-neutral-800'
               }`}>
@@ -157,7 +166,7 @@ function GoalForm({ goal }: { goal: GoalWithSaved | null }) {
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 
-      <AppButton label={goal ? 'Save' : 'Create goal'} onPress={save} />
+      <AppButton label={goal ? 'Save' : 'Create goal'} busy={busy} onPress={saveOnce} />
       {goal && (
         <>
           <AppButton color="#2563eb" variant="outlined" label="+ Add savings" onPress={() => router.push({ pathname: '/goal-add', params: { id: String(goal.id) } })} />

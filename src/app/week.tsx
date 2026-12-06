@@ -53,13 +53,23 @@ export default function WeekScreen() {
   return (
     <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-4 p-5 pb-16">
       <View className="flex-row items-center justify-between">
-        <Pressable hitSlop={12} onPress={() => setOffset((o) => o - 1)}>
+        <Pressable
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Previous week"
+          onPress={() => setOffset((o) => o - 1)}>
           <Text className="text-2xl text-brand">‹</Text>
         </Pressable>
         <Text className="text-base font-semibold text-neutral-800 dark:text-neutral-200">
           {offset === 0 ? 'This week' : offset === -1 ? 'Last week' : ''} {fmt(data.week.start)} – {fmt(data.week.end)}
         </Text>
-        <Pressable hitSlop={12} disabled={offset === 0} onPress={() => setOffset((o) => o + 1)}>
+        <Pressable
+          hitSlop={12}
+          accessibilityRole="button"
+          accessibilityLabel="Next week"
+          accessibilityState={{ disabled: offset === 0 }}
+          disabled={offset === 0}
+          onPress={() => setOffset((o) => o + 1)}>
           <Text className={`text-2xl ${offset === 0 ? 'text-neutral-300 dark:text-neutral-700' : 'text-brand'}`}>›</Text>
         </Pressable>
       </View>
@@ -69,11 +79,7 @@ export default function WeekScreen() {
         <Stat label="Spent" value={formatMoney(totals.expense, currency)} className="text-expense" />
       </View>
       <View className="flex-row gap-3">
-        <Stat
-          label="Net"
-          value={formatMoney(net, currency)}
-          className={net >= 0 ? 'text-income' : 'text-expense'}
-        />
+        <Stat label="Net" value={formatMoney(net, currency)} className={net >= 0 ? 'text-income' : 'text-expense'} />
         <Stat label="Saved" value={formatMoney(totals.saving, currency)} className="text-saving" />
       </View>
 

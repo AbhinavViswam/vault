@@ -10,6 +10,7 @@ import {
   createTransaction,
   deleteTransaction,
   getTransaction,
+  linkedInvestment,
   listCategories,
   updateTransaction,
 } from '@/db/repo';
@@ -29,6 +30,8 @@ import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
 import { PotPicker } from '@/components/pot-picker';
 import { afterIncomeLogged } from '@/pay/after-income';
+import { useSaveGuard } from '@/hooks/use-save-guard';
+import { RemovedNotice } from '@/components/removed-notice';
 
 export default function TransactionScreen() {
   const params = useLocalSearchParams<{ id?: string; type?: TxType; amount?: string }>();
@@ -39,15 +42,20 @@ export default function TransactionScreen() {
   );
   const { data: categories } = useQuery('categories:all', (db) => listCategories(db));
   const { data: goals } = useQuery('goals', listGoals);
+  const { data: linked } = useQuery(`tx-linked:${id ?? 'new'}`, (db) =>
+    id ? linkedInvestment(db, id) : Promise.resolve(null)
+  );
 
   const title = id ? 'Edit transaction' : 'New transaction';
   // Wait for data so uncontrolled native inputs get the right initial values.
-  const ready = categories !== undefined && existing !== undefined && goals !== undefined;
+  const ready = categories !== undefined && existing !== undefined && goals !== undefined && linked !== undefined;
 
   return (
     <>
       <Stack.Screen options={{ title }} />
-      {ready && (
+      {ready && id && existing === null && <RemovedNotice what="This entry" />}
+      {ready && linked && <LinkedNotice investment={linked} />}
+      {ready && !linked && !(id && existing === null) && (
         <TransactionForm
           existing={existing}
           goals={goals}
@@ -57,6 +65,22 @@ export default function TransactionScreen() {
         />
       )}
     </>
+  );
+}
+
+/** Savings entries created by an investment are changed from that investment, never here. */
+function LinkedNotice({ investment }: { investment: { id: number; name: string } }) {
+  return (
+    <View className="flex-1 gap-4 bg-canvas p-5">
+      <Text className="text-base leading-6 text-ink dark:text-neutral-100">
+        This savings entry belongs to {investment.name}. Change or remove it from the investment, so your
+        totals stay right.
+      </Text>
+      <AppButton
+        label={`Open ${investment.name}`}
+        onPress={() => router.replace({ pathname: '/investment', params: { id: String(investment.id) } })}
+      />
+    </View>
   );
 }
 
@@ -86,16 +110,17 @@ function TransactionForm({
   const [date, setDate] = useState(existing?.date ?? toISODate(new Date()));
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, guard } = useSaveGuard();
 
   const typeCategories = categories.filter((c) => c.type === type);
   const selectedCategory = typeCategories.find((c) => c.id === categoryId) ?? typeCategories[0];
+
+  const saveOnce = guard(save);
 
   async function save() {
     const amount = parseMoney(amountText);
     if (amount === null) return setError('Enter an amount greater than 0.');
     if (!selectedCategory) return setError('Pick a category.');
-    setSaving(true);
     try {
       const input = {
         type,
@@ -113,7 +138,6 @@ function TransactionForm({
       router.back();
       if (newId !== null && type === 'income') afterIncomeLogged(db, { id: newId, amount, date });
     } catch (e) {
-      setSaving(false);
       setError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -155,6 +179,9 @@ function TransactionForm({
         onChange={(e) => {
           setType(TX_TYPES[e.nativeEvent.selectedSegmentIndex]);
           setCategoryId(undefined);
+          // A new type means a new meaning (deposit vs. spend) — never carry the old account/goal over.
+          setPotId(null);
+          setGoalId(null);
         }}
       />
 
@@ -184,6 +211,8 @@ function TransactionForm({
               <Pressable
                 key={c.id}
                 onPress={() => setCategoryId(c.id)}
+                accessibilityRole="button"
+                accessibilityState={{ selected }}
                 className={`rounded-full px-4 py-2 ${
                   selected ? TYPE_CLASSES[type].bg : 'bg-white dark:bg-neutral-800'
                 }`}>
@@ -269,7 +298,7 @@ function TransactionForm({
         color={TYPE_COLOR[type]}
         label={existing ? 'Save changes' : `Add ${TX_TYPE_LABEL[type].toLowerCase()}`}
         busy={saving}
-        onPress={save}
+        onPress={saveOnce}
       />
       {existing && <AppButton variant="text" color="#e11d48" label="Delete" onPress={confirmDelete} />}
     </ScrollView>

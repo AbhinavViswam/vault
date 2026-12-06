@@ -28,6 +28,7 @@ import { useCurrency } from '@/hooks/use-currency';
 import { fromISODate, toISODate } from '@/lib/dates';
 import { formatCompact, formatMoney } from '@/lib/money';
 import { TYPE_COLOR, usePalette } from '@/lib/palette';
+import { MoneySheet } from '@/components/money-sheet';
 
 export default function SavingsScreen() {
   const currency = useCurrency();
@@ -41,6 +42,7 @@ export default function SavingsScreen() {
   const { data: pots } = useQuery(`pots:${toISODate(new Date())}`, (db) => listPots(db));
   const { data: unassigned } = useQuery('pots:unassigned', unassignedSavings);
   const tabBarHeight = useFloatingBarHeight();
+  const [showMoney, setShowMoney] = useState(false); // exact amounts + breakdown
   const portfolio = portfolioTotals(investments ?? []);
   const gain = portfolio.value - portfolio.invested;
 
@@ -57,7 +59,7 @@ export default function SavingsScreen() {
                 <Text className="text-sm font-medium text-muted">Total money</Text>
                 <InfoButton
                   title="Total money"
-                  text="Everything you have: spending money + savings + investments. Tap Spending money to see how it’s worked out."
+                  text="Everything you have: spending money + savings + investments. Tap any of the three boxes for exact amounts, account by account."
                 />
               </View>
               <Text className="text-4xl font-bold tabular-nums text-ink">
@@ -77,14 +79,21 @@ export default function SavingsScreen() {
                 label="Spending money"
                 value={`${worth.inHand < 0 ? '−' : ''}${formatCompact(Math.abs(worth.inHand), currency)}`}
                 color={TYPE_COLOR.income}
-                onPress={() => router.push('/balance')}
+                onPress={() => setShowMoney(true)}
               />
-              <MiniStat icon="savings" label="Savings" value={formatCompact(worth.savings, currency)} color={TYPE_COLOR.saving} />
+              <MiniStat
+                icon="savings"
+                label="Savings"
+                value={formatCompact(worth.savings, currency)}
+                color={TYPE_COLOR.saving}
+                onPress={() => setShowMoney(true)}
+              />
               <MiniStat
                 icon="trending_up"
                 label="Invested"
                 value={formatCompact(worth.investments, currency)}
                 color={colors.brand}
+                onPress={() => setShowMoney(true)}
               />
             </View>
             {worth.opening === null && (
@@ -158,6 +167,16 @@ export default function SavingsScreen() {
           )}
         </View>
       </ScrollView>
+      {worth && (
+        <MoneySheet
+          visible={showMoney}
+          onClose={() => setShowMoney(false)}
+          worth={worth}
+          pots={pots ?? []}
+          investments={investments ?? []}
+          currency={currency}
+        />
+      )}
     </SafeAreaView>
   );
 }

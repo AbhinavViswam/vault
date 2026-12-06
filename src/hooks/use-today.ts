@@ -11,7 +11,7 @@ import {
 import { getPaySchedule, getPeriodPlan } from '@/db/plan-repo';
 import { listTransactions } from '@/db/repo';
 import { useQuery } from '@/db/store';
-import { splitAmounts, todayBudget } from '@/domain/budget';
+import { dailyAllowance, splitAmounts, todayBudget } from '@/domain/budget';
 import { budgetDays, nextPayday, periodFor } from '@/domain/pay';
 import { DUE_SOON_DAYS } from '@/domain/planning';
 import { computeStreak } from '@/domain/streak';
@@ -44,14 +44,27 @@ export async function loadToday(db: SQLiteDatabase, today: string) {
   const planned = plan
     ? splitAmounts(plan.income, { needs: plan.needs_pct, wants: plan.wants_pct, savings: plan.savings_pct })
     : null;
+  const days = budgetDays(schedule, cycle, today);
   const { budget, left } = todayBudget({
     plan: planned,
     spentBeforeToday,
     spentToday,
-    daysLeft: budgetDays(schedule, cycle, today),
+    daysLeft: days,
     customDaily,
     reserved,
   });
+  // Tomorrow's budget if nothing more is spent today — worked out exactly like Today's screen will.
+  const tomorrow =
+    customDaily ??
+    (planned && days > 1
+      ? dailyAllowance({
+          plan: planned,
+          spentNeeds: spentBeforeToday.needs + spentToday,
+          spentWants: spentBeforeToday.wants,
+          daysLeft: days - 1,
+          reserved,
+        })
+      : null);
 
   return {
     cycle,
@@ -62,6 +75,7 @@ export async function loadToday(db: SQLiteDatabase, today: string) {
     isCustomBudget: customDaily != null,
     budget,
     left,
+    tomorrow,
     spentToday,
     checkin,
     streak: computeStreak(loggedDates, today),

@@ -2,6 +2,8 @@ import * as BackgroundTask from 'expo-background-task';
 import * as SQLite from 'expo-sqlite';
 import * as TaskManager from 'expo-task-manager';
 
+import { migrateDbIfNeeded } from '@/db/schema';
+
 import { sendInstantAlerts, syncReminders } from './reminders';
 
 /**
@@ -14,6 +16,8 @@ const TASK = 'vault-refresh-notifications';
 TaskManager.defineTask(TASK, async () => {
   try {
     const db = await SQLite.openDatabaseAsync('vault.db');
+    // After an app update this can run before the app is opened — bring the DB up to date first.
+    await migrateDbIfNeeded(db);
     await sendInstantAlerts(db);
     await syncReminders(db);
     return BackgroundTask.BackgroundTaskResult.Success;

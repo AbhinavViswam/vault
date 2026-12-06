@@ -1,5 +1,5 @@
 import * as DocumentPicker from 'expo-document-picker';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
@@ -91,7 +91,22 @@ export async function createBackup(db: SQLiteDatabase): Promise<VaultBackup> {
 }
 
 /** Writes a backup file and opens the share sheet (Save to Drive, Files, email, …). */
+/**
+ * Removes backup copies Vault wrote to its cache for sharing. Not right after sharing — the app you
+ * shared to may still be reading it — but before the next export and on each app start.
+ */
+export function clearExportCopies() {
+  try {
+    for (const item of new Directory(Paths.cache).list()) {
+      if (item instanceof File && /^vault-(backup|rescue)-.*\.json$/.test(item.name)) item.delete();
+    }
+  } catch {
+    // Nothing to clean, or the cache isn't readable — not important.
+  }
+}
+
 export async function exportBackup(db: SQLiteDatabase) {
+  clearExportCopies();
   const backup = await createBackup(db);
   const file = new File(Paths.cache, `vault-backup-${toISODate(new Date())}.json`);
   file.create({ overwrite: true });
@@ -112,6 +127,11 @@ export function assertBackup(value: unknown): asserts value is VaultBackup {
   if (!v || v.app !== 'vault' || !SUPPORTED_FORMATS.includes(v.format as number)) {
     throw new Error('This file is not a Vault backup.');
   }
+  // Made by a newer Vault: restoring here would silently drop what this version doesn't know, and the
+  // next auto-sync could upload the reduced copy over the good one. Refuse — nothing is changed.
+  if (typeof v.schemaVersion === 'number' && v.schemaVersion > SCHEMA_VERSION) {
+    throw new Error('This backup is from a newer version of Vault. Update the app first, then restore.');
+  }
   if (!Array.isArray(v.categories) || !Array.isArray(v.transactions) || !Array.isArray(v.settings)) {
     throw new Error('Backup file is incomplete.');
   }
@@ -131,6 +151,7 @@ export function assertBackup(value: unknown): asserts value is VaultBackup {
 
 /** Replaces all local data with the backup's contents, atomically. */
 export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
+  assertBackup(backup);
   await db.withExclusiveTransactionAsync(async (tx) => {
     await tx.execAsync(
       `DELETE FROM pot_moves; DELETE FROM pots; DELETE FROM investment_topups; DELETE FROM investments; DELETE FROM bill_payments; DELETE FROM bills; DELETE FROM checkins; DELETE FROM budget_plans;
@@ -232,8 +253,8 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
     for (const i of backup.investments ?? []) {
       await tx.runAsync(
         `INSERT INTO investments (id, name, kind, amount, rate_bp, compounding, start_date, maturity_date,
-           current_value, value_date, status, saving_tx_id, payout_tx_id, closed_at, renewed, funding_move_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           current_value, value_date, status, saving_tx_id, payout_tx_id, closed_at, renewed, funding_move_id, received, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         i.id,
         i.name,
         i.kind,
@@ -250,6 +271,7 @@ export async function restoreBackup(db: SQLiteDatabase, backup: VaultBackup) {
         i.closed_at,
         i.renewed ?? 0,
         i.funding_move_id ?? null,
+        i.received ?? null,
         i.created_at
       );
     }
@@ -300,7 +322,17 @@ export async function pickBackupFile(): Promise<VaultBackup | null> {
     copyToCacheDirectory: true,
   });
   if (result.canceled) return null;
-  return parseBackup(await new File(result.assets[0].uri).text());
+  const copy = new File(result.assets[0].uri);
+  try {
+    return parseBackup(await copy.text());
+  } finally {
+    // The picker copied the file into Vault's cache — don't leave a readable copy of your data behind.
+    try {
+      copy.delete();
+    } catch {
+      // already gone
+    }
+  }
 }
 
 export function parseBackup(text: string): VaultBackup {

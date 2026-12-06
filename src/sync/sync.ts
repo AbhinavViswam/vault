@@ -1,24 +1,12 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { useSyncExternalStore } from 'react';
 
-import {
-  backupFingerprint,
-  createBackup,
-  parseBackup,
-  restoreBackup,
-  type VaultBackup,
-} from '@/backup/backup';
+import { backupFingerprint, createBackup, parseBackup, restoreBackup, type VaultBackup } from '@/backup/backup';
 import { getSetting, setSetting } from '@/db/repo';
 import { notifyDataChanged } from '@/db/store';
 
 import { deleteBackupFiles, downloadBackupFile, findBackupFile, uploadBackupFile, type RemoteFile } from './drive';
-import {
-  isGoogleSignInAvailable,
-  restoreGoogleSession,
-  signInWithGoogle,
-  signOutOfGoogle,
-  type GoogleUser,
-} from './google-auth';
+import { isGoogleSignInAvailable, restoreGoogleSession, signInWithGoogle, signOutOfGoogle, type GoogleUser } from './google-auth';
 
 /**
  * Google Drive sync: one JSON snapshot in the hidden appDataFolder.
@@ -49,8 +37,10 @@ export type SyncState = {
   busy: boolean;
   autoSync: boolean;
   lastSyncAt: string | null;
-  /** Drive was changed by another device since our last sync. */
+  /** Drive was changed (or deleted) by another device since our last sync — auto-sync pauses. */
   conflict: boolean;
+  /** The conflict is that the Drive backup was deleted (e.g. on purpose, from another phone). */
+  remoteDeleted: boolean;
   error: string | null;
 };
 
@@ -62,6 +52,7 @@ let state: SyncState = {
   autoSync: true,
   lastSyncAt: null,
   conflict: false,
+  remoteDeleted: false,
   error: null,
 };
 const listeners = new Set<() => void>();
@@ -83,7 +74,7 @@ export function useSyncState() {
         listeners.delete(l);
       };
     },
-    () => state
+    () => state,
   );
 }
 
@@ -108,7 +99,7 @@ async function recordSync(db: SQLiteDatabase, remote: RemoteFile, backup: VaultB
   await setSetting(db, K.remoteModifiedTime, remote.modifiedTime);
   await setSetting(db, K.lastHash, backupFingerprint(backup));
   await setSetting(db, K.conflict, '0');
-  update({ lastSyncAt: now, conflict: false, error: null });
+  update({ lastSyncAt: now, conflict: false, remoteDeleted: false, error: null });
 }
 
 /** Loads persisted sync settings and restores the Google session. Call once on startup. */
@@ -118,7 +109,12 @@ export async function initSync(db: SQLiteDatabase) {
     getSetting(db, K.lastSyncAt),
     getSetting(db, K.conflict),
   ]);
-  update({ autoSync: autoSync !== '0', lastSyncAt, conflict: conflict === '1' });
+  update({
+    autoSync: autoSync !== '0',
+    lastSyncAt,
+    conflict: conflict === '1' || conflict === 'deleted',
+    remoteDeleted: conflict === 'deleted',
+  });
   const user = await restoreGoogleSession();
   update({ user, ready: true });
 }
@@ -150,7 +146,7 @@ export function connectGoogleDrive(_db: SQLiteDatabase): Promise<ConnectResult> 
       return { status: 'no-remote' } as const;
     } catch (e) {
       await signOutOfGoogle().catch(() => {});
-      update({ user: null, lastSyncAt: null, conflict: false });
+      update({ user: null, lastSyncAt: null, conflict: false, remoteDeleted: false });
       throw e;
     }
   });
@@ -176,9 +172,9 @@ export function deleteDriveBackup(db: SQLiteDatabase, { disconnect = true } = {}
     await clearSyncKeys(db);
     if (disconnect) {
       await signOutOfGoogle();
-      update({ user: null, lastSyncAt: null, conflict: false, error: null });
+      update({ user: null, lastSyncAt: null, conflict: false, remoteDeleted: false, error: null });
     } else {
-      update({ lastSyncAt: null, conflict: false, error: null });
+      update({ lastSyncAt: null, conflict: false, remoteDeleted: false, error: null });
     }
   });
 }
@@ -188,14 +184,34 @@ export function deleteDriveBackup(db: SQLiteDatabase, { disconnect = true } = {}
  * another device has updated the Drive copy since this device last synced.
  */
 export function pushToDrive(db: SQLiteDatabase, { force = false } = {}) {
-  return exclusive(async (): Promise<'uploaded' | 'conflict'> => {
+  return exclusive(async (): Promise<'uploaded' | 'conflict' | 'deleted'> => {
     const backup = await createBackup(db);
     const remote = await findBackupFile();
     const knownRemote = await getSetting(db, K.remoteModifiedTime);
+    // We synced before, but the Drive copy is gone — someone deleted it (maybe on purpose from
+    // another phone). Don't quietly re-create it; ask.
+    if (!force && !remote && knownRemote) {
+      await setSetting(db, K.conflict, 'deleted');
+      update({ conflict: true, remoteDeleted: true });
+      return 'deleted';
+    }
     if (!force && remote && remote.modifiedTime !== knownRemote) {
       await setSetting(db, K.conflict, '1');
       update({ conflict: true });
       return 'conflict';
+    }
+    if (force && remote) {
+      // Never overwrite a backup made by a newer Vault with this (older) app's data.
+      const text = await downloadBackupFile(remote.id);
+      let remoteVersion: unknown = null;
+      try {
+        remoteVersion = (JSON.parse(text) as { schemaVersion?: unknown }).schemaVersion;
+      } catch {
+        // Unreadable Drive copy — replacing it is fine.
+      }
+      if (typeof remoteVersion === 'number' && remoteVersion > backup.schemaVersion) {
+        throw new Error('The Drive backup is from a newer version of Vault. Update the app first.');
+      }
     }
     const uploaded = await uploadBackupFile(JSON.stringify(backup), remote?.id);
     await recordSync(db, uploaded, backup);
@@ -220,9 +236,10 @@ export function pullFromDrive(db: SQLiteDatabase) {
 /** Background sync: uploads only if signed in, enabled, set up, conflict-free and changed. */
 export async function autoSync(db: SQLiteDatabase) {
   if (!state.user || !state.autoSync || !state.lastSyncAt || state.conflict || state.busy) return;
-  const backup = await createBackup(db);
-  if (backupFingerprint(backup) === (await getSetting(db, K.lastHash))) return;
+  // Runs in the background — never let an error escape as an unhandled rejection.
   try {
+    const backup = await createBackup(db);
+    if (backupFingerprint(backup) === (await getSetting(db, K.lastHash))) return;
     await pushToDrive(db);
   } catch (e) {
     update({ error: e instanceof Error ? e.message : String(e) });
@@ -238,6 +255,6 @@ export function disconnectGoogleDrive(db: SQLiteDatabase) {
   return exclusive(async () => {
     await signOutOfGoogle();
     await clearSyncKeys(db);
-    update({ user: null, lastSyncAt: null, conflict: false, error: null });
+    update({ user: null, lastSyncAt: null, conflict: false, remoteDeleted: false, error: null });
   });
 }

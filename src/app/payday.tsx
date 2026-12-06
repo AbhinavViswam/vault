@@ -48,6 +48,7 @@ import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
 import { BUCKET_COLOR, usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
 import { PotPicker } from '@/components/pot-picker';
+import { useSaveGuard } from '@/hooks/use-save-guard';
 
 const HOME = '/' as Href;
 
@@ -138,14 +139,8 @@ function PayScreen({
   fixedCycle: boolean;
   prefill: Prefill;
 }) {
-  const db = useSQLiteContext();
+  // Only switches the form below — the pay type is saved with Save / Apply plan (back = no change).
   const [frequency, setFrequency] = useState<PayFrequency>(loaded.schedule.frequency);
-
-  async function choose(f: PayFrequency) {
-    setFrequency(f);
-    await setPayFrequency(db, f);
-    notifyDataChanged();
-  }
 
   return (
     <ScrollView
@@ -158,7 +153,7 @@ function PayScreen({
         <Section label="How do you get paid?">
           <View className="flex-row flex-wrap gap-2">
             {PAY_FREQUENCIES.map((f) => (
-              <Chip key={f} label={PAY_FREQUENCY_LABEL[f]} selected={f === frequency} onPress={() => choose(f)} />
+              <Chip key={f} label={PAY_FREQUENCY_LABEL[f]} selected={f === frequency} onPress={() => setFrequency(f)} />
             ))}
           </View>
           <Text className="text-sm text-muted">{PAY_FREQUENCY_HINT[frequency]}</Text>
@@ -167,7 +162,7 @@ function PayScreen({
       {isEarned(frequency) && !fixedCycle ? (
         <EarnedPayForm key={frequency} loaded={loaded} frequency={frequency} fromOnboarding={fromOnboarding} />
       ) : (
-        <PaydayForm loaded={loaded} fromOnboarding={fromOnboarding} prefill={prefill} />
+        <PaydayForm loaded={loaded} fromOnboarding={fromOnboarding} prefill={prefill} saveMonthly={!fixedCycle} />
       )}
     </ScrollView>
   );
@@ -217,7 +212,7 @@ function EarnedPayForm({
   const [moveAside, setMoveAside] = useState(true);
   const [potId, setPotId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, guard } = useSaveGuard();
 
   const incomeCats = loaded.categories.filter((c) => c.type === 'income');
   const savingCats = loaded.categories.filter((c) => c.type === 'saving');
@@ -228,17 +223,17 @@ function EarnedPayForm({
   const amounts = splitAmounts(income, split);
   const saveNow = moveAside && amounts.savings > 0 && savingsCat != null;
 
-  async function pickWeekday(d: number) {
-    setWeekday(d);
-    await setPayWeekday(db, d);
-    notifyDataChanged();
-  }
+  // Saved with Save, like the pay type.
+  const pickWeekday = (d: number) => setWeekday(d);
+
+  const saveOnce = guard(save);
 
   async function save() {
     if (amountText.trim() && !income) return setError('Enter the amount you received, or leave it empty.');
     if (income && incomeCatId == null) return setError('No income category found.');
-    setSaving(true);
     try {
+      await setPayFrequency(db, frequency);
+      if (frequency === 'weekly') await setPayWeekday(db, weekday);
       await setPaySplit(db, split);
       if (income && incomeCatId != null) {
         const date = toISODate(new Date());
@@ -257,7 +252,6 @@ function EarnedPayForm({
       notifyDataChanged();
       done(fromOnboarding);
     } catch (e) {
-      setSaving(false);
       setError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -337,7 +331,7 @@ function EarnedPayForm({
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 
-      <AppButton label={income ? 'Save pay' : 'Save'} disabled={saving} onPress={save} />
+      <AppButton label={income ? 'Save pay' : 'Save'} busy={saving} onPress={saveOnce} />
       {fromOnboarding && (
         <Pressable onPress={() => done(true)} className="items-center py-2">
           <Text className="text-base text-muted">Skip for now</Text>
@@ -400,7 +394,18 @@ function SplitEditor({
   );
 }
 
-function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded; fromOnboarding: boolean; prefill?: Prefill }) {
+function PaydayForm({
+  loaded,
+  fromOnboarding,
+  prefill = null,
+  saveMonthly = false,
+}: {
+  loaded: Loaded;
+  fromOnboarding: boolean;
+  prefill?: Prefill;
+  /** Chosen "Monthly" on this screen: save that pay type with the plan. */
+  saveMonthly?: boolean;
+}) {
   const db = useSQLiteContext();
   const currency = useCurrency();
   const colors = usePalette();
@@ -414,6 +419,19 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
     base ? { needs: base.needs_pct, wants: base.wants_pct, savings: base.savings_pct } : DEFAULT_SPLIT
   );
   const [moveAside, setMoveAside] = useState(existing ? existing.savings_tx_id != null : true);
+  // Switching "This salary is for": show THAT period's plan (or the latest as a starting point).
+  const [amountKey, setAmountKey] = useState(0); // the native input only reads its starting text
+  function pickCycle(c: Cycle) {
+    setCycle(c);
+    const ex = loaded.existing[c.start] ?? null;
+    const b = ex ?? loaded.latest;
+    if (!prefill) {
+      setAmountText(b ? minorToInput(b.income) : '');
+      setAmountKey((k) => k + 1);
+    }
+    setSplit(b ? { needs: b.needs_pct, wants: b.wants_pct, savings: b.savings_pct } : DEFAULT_SPLIT);
+    setMoveAside(ex ? ex.savings_tx_id != null : true);
+  }
 
   const incomeCats = loaded.categories.filter((c) => c.type === 'income');
   const savingCats = loaded.categories.filter((c) => c.type === 'saving');
@@ -422,7 +440,7 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
   const [goalId, setGoalId] = useState<number | null>(null);
 
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const { busy: saving, guard } = useSaveGuard();
 
   const income = parseMoney(amountText) ?? 0;
   const amounts = splitAmounts(income, split);
@@ -432,11 +450,13 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
     Math.floor((amounts.needs + amounts.wants - bills) / daysBetween(cycle.start, cycle.end) / 100) * 100
   );
 
+  const applyOnce = guard(apply);
+
   async function apply() {
     if (!income) return setError('Enter the salary you received.');
     if (!salaryCat) return setError('No income category found.');
-    setSaving(true);
     try {
+      if (saveMonthly) await setPayFrequency(db, 'monthly');
       const now = new Date();
       // The salary was already logged with + — the plan records it, so drop that entry (no double count).
       if (prefill) await db.runAsync("DELETE FROM transactions WHERE id = ? AND type = 'income'", prefill.txId);
@@ -454,7 +474,6 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
       notifyDataChanged();
       done(fromOnboarding);
     } catch (e) {
-      setSaving(false);
       setError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -466,13 +485,14 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
           {existing ? 'Update your plan' : 'Salary arrived?'}
         </Text>
         <Text className="text-base text-muted">
-          Split it before you spend a single rupee. Savings go aside first.
+          Split it before you spend any of it. Savings go aside first.
         </Text>
       </View>
 
       <Section label="Salary received">
         <Host matchContents={{ vertical: true }} style={{ width: '100%' }}>
           <TextInput
+            key={amountKey}
             defaultValue={amountText}
             onChangeText={(t) => {
               setAmountText(t);
@@ -502,7 +522,7 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
                 key={c.start}
                 label={formatCycle(c)}
                 selected={c.start === cycle.start}
-                onPress={() => setCycle(c)}
+                onPress={() => pickCycle(c)}
               />
             ))}
           </View>
@@ -568,7 +588,7 @@ function PaydayForm({ loaded, fromOnboarding, prefill = null }: { loaded: Loaded
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 
-      <AppButton label={existing ? 'Update plan' : 'Apply plan'} disabled={saving} onPress={apply} />
+      <AppButton label={existing ? 'Update plan' : 'Apply plan'} busy={saving} onPress={applyOnce} />
       {fromOnboarding && (
         <Pressable onPress={() => done(true)} className="items-center py-2">
           <Text className="text-base text-muted">I’ll do this on payday</Text>
@@ -591,6 +611,8 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
       className={`rounded-full px-4 py-2 ${selected ? 'bg-brand' : 'bg-white dark:bg-neutral-800'}`}>
       <Text
         className={`text-sm font-medium ${selected ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'}`}>

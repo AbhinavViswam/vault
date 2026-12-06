@@ -2,7 +2,8 @@ import { useSQLiteContext } from 'expo-sqlite';
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
-import { subscribeDataChanges } from '@/db/store';
+import { clearExportCopies } from '@/backup/backup';
+import { refreshViews, subscribeDataChanges } from '@/db/store';
 import { registerBackgroundRefresh } from '@/notifications/background';
 import { sendInstantAlerts, syncReminders, useNotificationRouting } from '@/notifications/reminders';
 
@@ -19,13 +20,16 @@ export function SyncManager() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const flush = () => {
       clearTimeout(timer);
-      autoSync(db);
+      autoSync(db).catch(() => {});
     };
 
-    initSync(db).then(flush);
+    initSync(db)
+      .then(flush)
+      .catch(() => {});
     // Re-apply reminder schedules on launch (e.g. after a restore or reinstall).
     syncReminders(db).catch(() => {});
     registerBackgroundRefresh();
+    clearExportCopies(); // leftover shared backup files from last time
 
     // Upload shortly after edits settle…
     let reminderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -41,16 +45,36 @@ export function SyncManager() {
           .finally(() => syncReminders(db).catch(() => {}));
       }, 2_000);
     });
+    // A new day while Vault is open: today's budget, interest, "days left" all move on.
+    let midnightTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleMidnight = () => {
+      clearTimeout(midnightTimer);
+      const now = new Date();
+      const next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 5);
+      midnightTimer = setTimeout(() => {
+        refreshViews();
+        syncReminders(db).catch(() => {});
+        scheduleMidnight();
+      }, next.getTime() - now.getTime());
+    };
+    scheduleMidnight();
+
     // …and right away when the app is backgrounded.
     const appState = AppState.addEventListener('change', (s) => {
       if (s === 'background') flush();
-      // Coming back: re-plan (pushes the "missed you" nudge 3 days out, refreshes today's numbers).
-      if (s === 'active') syncReminders(db).catch(() => {});
+      if (s === 'active') {
+        // Coming back: show numbers for *now* (interest, budget, a new day), and re-plan
+        // reminders (pushes the "missed you" nudge 3 days out).
+        refreshViews();
+        scheduleMidnight();
+        syncReminders(db).catch(() => {});
+      }
     });
 
     return () => {
       clearTimeout(timer);
       clearTimeout(reminderTimer);
+      clearTimeout(midnightTimer);
       unsubscribe();
       appState.remove();
     };

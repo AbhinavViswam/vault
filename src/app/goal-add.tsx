@@ -14,9 +14,11 @@ import { formatMoney, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
 import { PotPicker } from '@/components/pot-picker';
+import { useSaveGuard } from '@/hooks/use-save-guard';
 
 /** Quick "+ Add savings" to a goal: records a Savings transaction linked to it. */
 export default function GoalAddScreen() {
+  const { busy, guard } = useSaveGuard();
   const { id } = useLocalSearchParams<{ id: string }>();
   const db = useSQLiteContext();
   const currency = useCurrency();
@@ -34,6 +36,8 @@ export default function GoalAddScreen() {
   const p = goalProgress(goal.target, goal.saved, goal.target_date, today);
   const category = cats.find((c) => c.id === catId) ?? cats.find((c) => c.name === 'Goal') ?? cats[0];
   const amount = parseMoney(amountText);
+
+  const saveOnce = guard(save);
 
   async function save() {
     if (!amount) return setError('Enter how much you’re putting aside.');
@@ -56,7 +60,8 @@ export default function GoalAddScreen() {
       <ScrollView
         className="flex-1 bg-canvas dark:bg-neutral-950"
         contentContainerClassName="gap-5 p-5 pb-16"
-        keyboardShouldPersistTaps="handled">
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets>
         <Text className="text-base text-muted">
           {formatMoney(goal.saved, currency)} saved · {formatMoney(p.remaining, currency)} to go
         </Text>
@@ -102,7 +107,7 @@ export default function GoalAddScreen() {
 
         {error && <Text className="text-sm text-expense">{error}</Text>}
 
-        <AppButton color="#2563eb" label={amount ? `Add ${formatMoney(amount, currency)}` : 'Add savings'} onPress={save} />
+        <AppButton color="#2563eb" label={amount ? `Add ${formatMoney(amount, currency)}` : 'Add savings'} busy={busy} onPress={saveOnce} />
       </ScrollView>
     </>
   );

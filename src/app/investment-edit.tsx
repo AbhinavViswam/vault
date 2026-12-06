@@ -6,6 +6,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
 import { getInvestment, saveInvestment, type Funding, type InvestmentView } from '@/db/investments-repo';
+import { accountTooLow } from '@/db/pots-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import {
   addMonthsISO,
@@ -27,6 +28,8 @@ import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { AppButton } from '@/components/button';
 import { FundingPicker } from '@/components/funding-picker';
+import { useSaveGuard } from '@/hooks/use-save-guard';
+import { RemovedNotice } from '@/components/removed-notice';
 
 const TERMS = [6, 12, 24, 36, 60];
 type Term = number | 'custom' | 'none';
@@ -40,7 +43,8 @@ export default function InvestmentEditScreen() {
   return (
     <>
       <Stack.Screen options={{ title: invId ? 'Edit investment' : 'New investment' }} />
-      {inv !== undefined && <InvestmentForm inv={inv} />}
+      {invId && inv === null && <RemovedNotice what="This investment" />}
+      {inv !== undefined && !(invId && inv === null) && <InvestmentForm inv={inv} />}
     </>
   );
 }
@@ -58,6 +62,7 @@ function initialTerm(inv: InvestmentView | null, kind: InvestmentKind): { term: 
 }
 
 function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
+  const { busy, guard } = useSaveGuard();
   const db = useSQLiteContext();
   const colors = usePalette();
   const currency = useCurrency();
@@ -124,12 +129,17 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
     }
   }
 
+  const saveOnce = guard(save);
+
   async function save() {
     if (!name.trim()) return setError(`Give it a name, like “${info.recurring ? 'Post office RD' : 'SBI FD'}”.`);
     if (!amount) return setError(info.recurring ? 'Enter the monthly instalment.' : 'Enter the amount invested.');
     if (rate === null) return setError('Enter the interest rate, like 7 or 7.25.');
     if (info.maturity === 'required' && !maturity) return setError('Pick when it matures.');
     if (maturity && maturity <= start) return setError('Maturity has to be after the start date.');
+    if (start > toISODate(new Date())) return setError('The start date can’t be in the future.');
+    const low = !inv && !info.recurring ? await accountTooLow(db, funding, amount) : null;
+    if (low) return setError(`There’s only ${formatMoney(Math.max(0, low.balance), currency)} in ${low.name}.`);
     const id = await saveInvestment(
       db,
       { name: name.trim(), kind, amount, rate_bp: rate, compounding, start_date: start, maturity_date: maturity },
@@ -238,6 +248,8 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
         <DateTimePicker
           value={fromISODate(picking === 'start' ? start : (customDate ?? addMonthsISO(start, 12)))}
           accentColor={colors.brand}
+          // A start date can't be in the future (it would date the savings entry ahead).
+          maximumDate={picking === 'start' ? new Date() : undefined}
           onValueChange={(_, d) => {
             if (picking === 'start') setStart(toISODate(d));
             else setCustomDate(toISODate(d));
@@ -264,10 +276,16 @@ function InvestmentForm({ inv }: { inv: InvestmentView | null }) {
       )}
 
       {!inv && !info.recurring && <FundingPicker value={funding} onChange={setFunding} />}
+      {info.recurring && (
+        <Text className="text-xs leading-5 text-muted">
+          Each instalment comes out of your spending money on its date — no need to log it. Ones dated before
+          you added it here count as already paid.
+        </Text>
+      )}
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 
-      <AppButton label={inv ? 'Save' : 'Add investment'} onPress={save} />
+      <AppButton label={inv ? 'Save' : 'Add investment'} busy={busy} onPress={saveOnce} />
     </ScrollView>
   );
 }
@@ -276,6 +294,8 @@ function Chip({ label, selected, onPress }: { label: string; selected: boolean; 
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected }}
       className={`rounded-full px-4 py-2 ${selected ? 'bg-brand' : 'bg-white dark:bg-neutral-800'}`}>
       <Text className={`text-sm font-medium ${selected ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'}`}>{label}</Text>
     </Pressable>

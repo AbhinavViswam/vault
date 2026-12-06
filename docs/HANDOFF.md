@@ -3,7 +3,7 @@
 > For any developer or AI assistant (Claude, Antigravity/Gemini, Cursor, Copilot…) picking up this
 > project. It describes **what is built, how it works, the rules that keep the money maths
 > correct, how to build/run, and what's next**. Last updated: 2026-12-02 (app version 1.0.0,
-> database schema v8).
+> database schema v9).
 
 ---
 
@@ -49,7 +49,7 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 | **Friendliness rules** (owner, 2026-12-03) | Plain words: savings pots are shown as **"accounts"** (code/DB still say `pot`), "In hand" is shown as **"Spending money"**, "cycle" is shown as **"month"/"week"**. Small **ⓘ** (`components/info-button.tsx`, `SectionTitle info=`) opens a 1–2 sentence popup. Empty sections are one line ("Add your first …"). Keep all help text **short but clear**. One way to add money: + → Income; for a monthly salary with no plan yet Vault asks "Is this your salary? Plan it" and the plan **replaces** that income entry (`fromTx` param, no double count). | `pay/after-income.ts`, `app/payday.tsx` |
 | **Quick log** | Form sheet (the + button): **Spend / Income only** (owner decision 2026-12-03 — saving is done from the Savings tab: "Put money into savings", pot → Add, goal → + Add savings). Type `tea 30`, category chips | `app/quick-log.tsx`, `domain/quick-parse.ts` |
 | **Plan tab** | Cycle switcher (‹ › arrows; **tap the bar → month list** grouped by year with spent/saved per month, from the first entry — `components/period-sheet.tsx`, `periodsSince`, `getPeriodTotals`), Needs/Wants/Savings donut, totals, bills, weekly review, spending by category | `app/(tabs)/plan.tsx` |
-| **Savings tab** | **Total money** card (Spending money / Savings / Invested, ⓘ) + **Put money into savings** button, **Where it's kept** (savings accounts), savings-over-time chart (after 7 days of data), goals, investments | `app/(tabs)/goals.tsx` |
+| **Savings tab** | **Total money** card (Spending money / Savings / Invested, ⓘ; tapping a box opens the **Where your money is** sheet with exact amounts per account / investment — `components/money-sheet.tsx`) + **Put money into savings** button, **Where it's kept** (savings accounts), savings-over-time chart (after 7 days of data), goals, investments | `app/(tabs)/goals.tsx` |
 | **Total money** | In hand + Savings + Investments; "Money in hand" screen sets the opening balance from a real bank balance | `domain/net-worth.ts`, `db/net-worth-repo.ts`, `app/balance.tsx` |
 | **Savings pots** (shown as "accounts") | Where saved money sits (SBI savings, cash at home, Slice…): balance, optional interest, Add / Withdraw (back to spending money, not income) / **Spend** (pay straight from the account) / Move between accounts / Correct balance, history | `domain/pots.ts`, `db/pots-repo.ts`, `app/pot*.tsx` |
 | **Goals** | Target, optional date, "₹X/month to make it", add savings to goal | `app/goal*.tsx`, `db/goals-repo.ts` |
@@ -61,7 +61,7 @@ Gotcha: `package.json` has `"overrides": { "lightningcss": "1.30.1" }` — requi
 | **Settings** | Grouped: **Money** (how I get paid, payday, plan/log pay, daily budget, bills, categories, currency) · **Reminders** · **Security** · **Backup** (Google Drive, file) · **More** (show Getting started again, version) | `app/settings.tsx` |
 | **Ask Vault (coach)** | Offline insight engine — chips + typed questions answered from SQL (no LLM). Opened from the Ask Vault card on Today (not a tab) | `domain/insights.ts`, `coach/snapshot.ts`, `app/coach.tsx` |
 | **Celebrations** | Confetti card once per milestone (goal reached, FD matured, 7/30/100/365-day streak) | `domain/milestones.ts`, `components/celebration.tsx` |
-| **Smart notifications** | 4 groups — Daily habits, Spending alerts, Good news, Payday & money (incl. weekly Sunday Google Drive backup reminder); **max 3/day** (bills/maturities due today always), fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
+| **Smart notifications** | 5 groups — Daily habits, Spending alerts, Good news, Payday & money (incl. weekly Sunday Google Drive backup reminder), **Friendly nudges** (one a day at noon: how's your day / money check-in / water / tips, rotating — `domain/friendly.ts`, outside the limit); **max 3/day** (the 9 pm evening log reminder — sent every day, logged or not — and bills/maturities due today always come); Settings → Reminders → *Send a test notification* checks permission/blocked channels; fun & cheeky tone, no quiet hours; re-planned on open/data change + background refresh every ~3 h | `domain/notify-plan.ts`, `notifications/reminders.ts`, `notifications/background.ts` |
 | **App lock** | 4-digit PIN (hashed in SecureStore), fingerprint, lock delay; Forgot PIN → phone screen lock → new PIN, or erase (backs up to Drive first) | `security/*`, `components/lock-screen.tsx`, `components/pin-pad.tsx`, `app/app-lock.tsx` |
 | **Google Drive sync** | Connect, auto-upload ~15 s after edits & on background, conflict protection, restore | `sync/*`, settings |
 | **Backup file** | Export/restore `.json` | `backup/backup.ts` |
@@ -95,16 +95,32 @@ Invariants (each has a test — keep them green):
    `pot_id` set (no pot_move). It counts like any spend (today's budget, Needs/Wants) **and** as a pot
    withdrawal (`potTotals.withdrawals` includes it, pot flows treat it as `withdraw`), so Spending money is
    unchanged and only Savings drops. Edit/delete the spend in Activity → the account follows automatically.
+2c. Accounts are never deleted (owner decision 2026-12-05): **Close account** sets `pots.archived = 1` and keeps
+   all history. Money still in it must first go to spending money (a `withdraw`, note "Account closed") or
+   another account (`pot-move?mode=transfer&close=1`, whole balance). `listPots()` hides closed ones;
+   `getPot`/Activity/`potTotals` still include them.
 3. Pot **transfer** changes nothing in totals. Assigning savings to a pot changes nothing.
 4. Pot **correct balance** (`set`) only changes Savings, by the difference.
 5. Investment funding: *already invested* → nothing else changes; *this month's money* → a
    `saving` transaction locked in the investment; *from a pot* → a pot `withdraw` **plus** a locked
    `saving` (linked via `investments.funding_move_id` / `investment_topups.funding_move_id`, kept in
    sync on edit, removed with the top-up or when deleting with "Undo everything").
+5b. **RD/SIP instalments** (owner decision 2026-12-05): no funding picker; each instalment leaves In hand
+   automatically on its date, counted from the day the investment was added to Vault (`created_at`) until
+   it closes — earlier ones count as already paid. No transaction rows; not part of the cycle's savings plan.
+   `instalmentsFromHand()` in `domain/investments.ts` → `fromHand` in `netWorth`.
 6. Renewing an FD rolls its whole value into the new one (`renewed = 1`, no interest income).
    RD/SIP renewals pay out and start fresh.
 7. Closing an investment records the gain as `Interest` income; its principal returns to In hand
    (or Savings if it was paid from savings).
+7b. Closing asks **"How much did you get back?"** (`/investment-close`, pre-filled with the estimate; owner
+   decision 2026-12-05). Stored in `investments.received` (schema v9). More than put in → the difference is
+   `Interest` income; less → `loss` in `netWorth` lowers what returns to In hand (never an expense row).
+   Renew skips this (no cash comes out).
+7c. Savings entries created by an investment (`saving_tx_id`, top-up `transaction_id`) can't be edited/deleted
+   on their own (`linkedInvestment` guard in `repo.ts`; the entry screen links to the investment).
+7d. Changing payday moves saved salary plans to the new pay month containing each plan's middle day.
+7e. Backups with a newer `schemaVersion` are refused (restore, Drive pull, forced upload over them).
 8. **Setup balance:** the bank balance typed in onboarding already contains this cycle's salary.
    When that cycle's salary plan is saved, `reapplySetupBalance()` subtracts `income` from `opening_balance`.
 9. Pot balance: latest `set` anchors; later flows add; same-day order = entry order (`created_at`);
@@ -179,10 +195,13 @@ Data flow: write via a repo → call `notifyDataChanged()` → every `useQuery(k
 
 ## 8. Build, run & release
 
+> **Owner's rules apply** — see [AGENTS.md](../AGENTS.md): test with debug builds on the phone, release
+> builds only when asked, no git commits/pushes, new packages installed by the owner.
+
 Owner's phone: Xiaomi (MIUI, Redmi Note 10, arm64). PC: Windows.
 
 ```bash
-npm install
+npm install          # the owner runs installs (AGENTS.md §1)
 npx tsc --noEmit && npx expo lint && npm test     # must all pass before calling anything done
 
 # Dev (fast iteration): install the dev build once, then use Metro
@@ -200,9 +219,20 @@ cd android && ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,a
 - Bump `version` + `android.versionCode` in `app.json` for each release.
 - R8 minify + resource shrinking + compressed native libs are on (`expo-build-properties` in `app.json`).
 - `android/` is generated (CNG) — never hand-edit; configure via `app.json`/config plugins.
-- Signing: release currently uses the **debug keystore** `android/app/debug.keystore`
-  (SHA-1 `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`). For Google Play, create an
-  own keystore and add its SHA-1 as another Android OAuth client.
+- **Signing (since 2026-12-05, after 1.1.0):** release builds use Vault's **private key**, debug/dev
+  builds still use `android/app/debug.keystore`.
+  - Key file: `C:\Users\dilsh\.vault-keys\vault-release.jks` (alias `vault`, PKCS12, RSA 4096) —
+    **outside the repo; never copy it into the project or commit it.**
+  - Passwords: user-level `C:\Users\dilsh\.gradle\gradle.properties`, keys `vault.storeFile`,
+    `vault.storePassword`, `vault.keyAlias`, `vault.keyPassword`. **Never print, log or copy the passwords.**
+    The owner keeps a backup of the `.jks` + password; losing either = Vault can never be updated again.
+  - Wired by config plugin `plugins/with-release-signing.js` (registered in `app.json`), so it survives
+    prebuild. If the `vault.*` properties are missing the release build fails (no silent debug-key fallback).
+  - Check: `cd android && ./gradlew :app:signingReport` → Variant `release` must show `vault-release.jks`.
+  - SHA-1 release: `4D:74:C1:B8:53:AB:52:E8:71:62:2D:D7:85:16:35:85:93:DA:89:26`
+    SHA-1 debug: `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25` — both need an Android OAuth client.
+  - Apps installed from ≤1.1.0 APKs (debug-signed) can't update to the new key: one-time Drive backup →
+    uninstall → install → restore.
 - Gotchas on this machine/phone:
   - MIUI blocks `adb input` taps — verify with `adb exec-out screencap -p > shot.png` + deep links (`vault://settings`, `vault://pot?id=1` …).
   - MIUI asks to allow each USB install ("Install canceled by user" = not tapped in time).
@@ -211,10 +241,23 @@ cd android && ./gradlew assembleRelease -PreactNativeArchitectures=armeabi-v7a,a
   - An old Metro on 8081 serves stale/unstyled bundles — use 8082.
   - Xiaomi needs **Autostart** allowed for background notification refresh (Settings shows a hint row).
 
+- **Local native module** `modules/vault-native` (autolinked from `modules/`, JS wrapper `src/lib/native.ts`,
+  optional → safe no-op in builds without it; any change needs a new native build):
+  - `setHiddenInRecents()` — Android 13+ `setRecentsScreenshotEnabled(false)` (screenshots still allowed),
+    older → `FLAG_SECURE`. Called from `security/app-lock.ts` whenever app lock is turned on/off.
+  - `canScheduleExactAlarms()` / `openExactAlarmSettings()` — Settings → Reminders → "On-time reminders".
+    `SCHEDULE_EXACT_ALARM` is in `app.json` `android.permissions` (owner chose this over `USE_EXACT_ALARM`,
+    which Play only allows for alarm/calendar apps). With it allowed, expo-notifications uses exact alarms.
+- Startup safety: DB open/migration failure → `DbRescue` screen (Try again / Save a backup, which reads the
+  data without migrating; asks phone lock if app lock is on). Root `ErrorBoundary` in `_layout.tsx`.
+- Notification channels are **private** (`habits-p`, `spending-p`, `good-news-p`, `money-p`, `friendly-p`):
+  text hidden on a secure lock screen. Old public ids are deleted in `ensureChannels()`. Channel settings
+  can't be changed after creation — use new ids if a channel property must change.
+
 ## 9. Google Cloud / Drive
 
 Project with Drive API, OAuth consent screen in **Testing** (owner is a test user), scope
-`drive.appdata`. Two OAuth clients: **Android** (package + SHA-1 above) and **Web** (its client ID
+`drive.appdata`. OAuth clients: **Android** ×2 (package + release SHA-1 and debug SHA-1 above) and **Web** (its client ID
 is `EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` in `.env.local`, git-ignored; template `.env.example`).
 Client IDs are public identifiers; **never** commit/print the client secret. Details:
 `docs/google-drive-setup.md`.
@@ -228,7 +271,9 @@ savings pots, 6-step onboarding, funding picker, pay types (daily/weekly/irregul
 
 Ideas not started (ask the owner before building):
 - Coach v2: optional on-device LLM (llama.rn) for free-form chat — numbers still from SQL.
-- CSV export; own release keystore + Play Store listing.
+- CSV export; Play Store listing.
+
+Open issues from the 2026-12-05 audit: **`docs/ISSUES.md`** (being fixed one by one, ✅ = done).
 - Payday "move aside" choosing a pot directly; pot withdrawals reducing goal progress (owner decision).
 - Multi-device merge (UUIDs + per-row merge) — only if two phones are used together.
 

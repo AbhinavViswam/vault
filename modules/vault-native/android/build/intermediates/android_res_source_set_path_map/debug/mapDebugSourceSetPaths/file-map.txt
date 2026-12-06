@@ -1,0 +1,9 @@
+expo.modules.vaultnative.vault-native-pngs-0 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\generated\res\pngs\debug
+expo.modules.vaultnative.vault-native-updated_navigation_xml-1 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\generated\updated_navigation_xml\debug
+expo.modules.vaultnative.vault-native-mergeDebugResources-2 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\intermediates\incremental\debug\mergeDebugResources\merged.dir
+expo.modules.vaultnative.vault-native-mergeDebugResources-3 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\intermediates\incremental\debug\mergeDebugResources\stripped.dir
+expo.modules.vaultnative.vault-native-debug-4 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\intermediates\merged_res\debug\mergeDebugResources
+expo.modules.vaultnative.vault-native-debug-5 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\build\intermediates\packaged_res\debug\packageDebugResources
+expo.modules.vaultnative.vault-native-debug-6 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\src\debug\res
+expo.modules.vaultnative.vault-native-main-7 C:\DILSHA\ABHI\Money_Manage\Vault\modules\vault-native\android\src\main\res
+gradleHome-0 C:\Users\dilsh\.gradle

@@ -281,7 +281,7 @@ export default function TodayScreen() {
                 </View>
                 <Text className="text-center text-sm text-muted">
                   Nothing logged yet today. Tap <Text className="font-semibold text-brand">+</Text> after every spend —
-                  even a ₹10 tea.
+                  even a {formatMoney(1000, currency)} tea.
                 </Text>
               </View>
             ) : (

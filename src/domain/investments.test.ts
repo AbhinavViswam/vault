@@ -5,6 +5,7 @@ import {
   flowsUntil,
   formatRate,
   formatTerm,
+  instalmentsFromHand,
   monthsBetween,
   parseRate,
   summarize,
@@ -110,4 +111,19 @@ it('formats and parses', () => {
   expect(parseRate('abc')).toBeNull();
   expect(formatRate(700)).toBe('7%');
   expect(formatRate(725)).toBe('7.25%');
+});
+
+describe('RD/SIP instalments paid from spending money (H5)', () => {
+  const rd: InvestmentTerms = { ...fd, kind: 'rd', amount: 500_000, start_date: '2027-01-01', maturity_date: '2028-01-01' };
+  it('counts each instalment from the day it was added, up to today', () => {
+    // Added on the start date: Jan + Feb + Mar paid by 15 Mar.
+    expect(instalmentsFromHand(rd, '2027-01-01', '2027-03-15')).toBe(1_500_000);
+    // Added mid-way (10 Feb): January was paid before Vault knew → only Mar.
+    expect(instalmentsFromHand(rd, '2027-02-10', '2027-03-15')).toBe(500_000);
+    // Stops at maturity: 12 instalments max.
+    expect(instalmentsFromHand(rd, '2027-01-01', '2029-01-01')).toBe(6_000_000);
+  });
+  it('lump-sum kinds never count here (they use "Where did the money come from?")', () => {
+    expect(instalmentsFromHand(fd, '2026-12-02', '2027-06-01')).toBe(0);
+  });
 });

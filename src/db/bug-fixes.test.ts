@@ -2,16 +2,18 @@ import { describe, expect, it, jest } from '@jest/globals';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { loadSnapshot } from '@/coach/snapshot';
+import { getBill, listBillOccurrences, markBillPaid, removeBill, saveBill, unmarkBillPaid } from '@/db/bills-repo';
 import { addTopUp, getInvestment, removeInvestment, removeTopUp, saveInvestment , closeInvestment } from '@/db/investments-repo';
 import { getNetWorth, reapplySetupBalance, setSetupBalance } from '@/db/net-worth-repo';
-import { getPeriodPlan, getPaySchedule, savePaydayPlan, setPayFrequency, setPaySplit } from '@/db/plan-repo';
+import { getPeriodPlan, getPaySchedule, getPlanForCycle, savePaydayPlan, setPaydayDay, setPayFrequency, setPaySplit } from '@/db/plan-repo';
 
 import { loadToday } from '@/hooks/use-today';
 import { listActivity } from '@/db/activity-repo';
 import { periodFor } from '@/domain/pay';
-import { addPotMove, getPot, potHistory, savePot, unassignedSavings } from '@/db/pots-repo';
+import { accountTooLow, addPotMove, closePot, getPot, listPots, potHistory, savePot, unassignedSavings } from '@/db/pots-repo';
 import { createTransaction, deleteTransaction, listCategories, updateTransaction } from '@/db/repo';
-import { migrateDbIfNeeded } from '@/db/schema';
+import { migrateDbIfNeeded, SCHEMA_VERSION } from '@/db/schema';
+import { createBackup, restoreBackup } from '@/backup/backup';
 import { cycleFor, shiftCycle } from '@/domain/budget';
 import { mySavings } from '@/domain/insights';
 import { toISODate } from '@/lib/dates';
@@ -99,6 +101,7 @@ async function createTestDb() {
 }
 
 const K = 100_000; // ₹1,000 in paise
+const fromISO = (iso: string) => new Date(`${iso}T00:00:00`).getTime();
 
 describe('bug fixes integration (SQLite)', () => {
   it('1. same-day pot correction + deposit keeps the deposit and sorts history newest-first', async () => {
@@ -525,6 +528,225 @@ describe('bug fixes integration (SQLite)', () => {
       // Filters: Moves = only these; Spend = no moves.
       expect((await listActivity(db, 'moves', fmt)).every((i) => i.kind === 'move')).toBe(true);
       expect((await listActivity(db, 'expense', fmt)).some((i) => i.kind === 'move')).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('10. changing an entry type (saving <-> spend) drops its account link instead of flipping it', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const potId = await savePot(db, { name: 'SBI', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      const savingCats = await listCategories(db, 'saving');
+      const expenseCats = await listCategories(db, 'expense');
+
+      // Example 2: saved ₹1,000 into SBI, later edited into a spend → SBI back to 0 (not −1,000).
+      const savedId = await createTransaction(db, {
+        type: 'saving', category_id: savingCats[0].id, amount: K, note: '', date: today, pot_id: potId,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(K);
+      await updateTransaction(db, savedId, {
+        type: 'expense', category_id: expenseCats[0].id, amount: K, note: '', date: today,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(0);
+
+      // Example 3: spent ₹2,000 from SBI, edited into a saving → link cleared, SBI not +2,000.
+      const n = new Date();
+      const yesterday = toISODate(new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1));
+      await addPotMove(db, { kind: 'set', pot_id: potId, amount: 5 * K, date: yesterday }); // before today's entries
+      const spentId = await createTransaction(db, {
+        type: 'expense', category_id: expenseCats[0].id, amount: 2 * K, note: '', date: today, pot_id: potId,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(3 * K);
+      await updateTransaction(db, spentId, {
+        type: 'saving', category_id: savingCats[0].id, amount: 2 * K, note: '', date: today,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(5 * K);
+
+      // Choosing an account again after switching is respected.
+      await updateTransaction(db, spentId, {
+        type: 'expense', category_id: expenseCats[0].id, amount: 2 * K, note: '', date: today, pot_id: potId,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(3 * K);
+
+      // Same type, no account passed → link kept (amount edit).
+      await updateTransaction(db, spentId, {
+        type: 'expense', category_id: expenseCats[0].id, amount: K, note: '', date: today,
+      });
+      expect((await getPot(db, potId))?.summary.balance).toBe(4 * K);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('11. marking a bill paid twice (double tap / stale screen) records only one expense', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const expenseCats = await listCategories(db, 'expense');
+      const billId = await saveBill(db, { name: 'Rent', amount: 15 * K, category_id: expenseCats[0].id, due_day: 1 });
+      const bill = (await getBill(db, Number(billId)))!;
+      const count = async () =>
+        (await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM transactions WHERE note = 'Rent'"))!.n;
+
+      // Two taps at the same time, then a third later.
+      await Promise.all([markBillPaid(db, bill, today, today), markBillPaid(db, bill, today, today)]);
+      await markBillPaid(db, bill, today, today);
+      expect(await count()).toBe(1);
+
+      // "Mark unpaid" removes that single expense — nothing left behind.
+      await unmarkBillPaid(db, bill.id, today);
+      expect(await count()).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('12. closing an account keeps its history — other accounts and totals do not change', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const savingCats = await listCategories(db, 'saving');
+      const expenseCats = await listCategories(db, 'expense');
+      const sbi = await savePot(db, { name: 'SBI', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      const hdfc = await savePot(db, { name: 'HDFC', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      await createTransaction(db, { type: 'saving', category_id: savingCats[0].id, amount: 10 * K, note: '', date: today, pot_id: sbi });
+      await addPotMove(db, { kind: 'transfer', pot_id: sbi, to_pot_id: hdfc, amount: 3 * K, date: today });
+      await addPotMove(db, { kind: 'withdraw', pot_id: hdfc, amount: K, date: today });
+      await createTransaction(db, { type: 'expense', category_id: expenseCats[0].id, amount: K, note: '', date: today, pot_id: hdfc });
+      const before = await getNetWorth(db);
+      expect((await getPot(db, sbi))?.summary.balance).toBe(7 * K);
+      expect((await getPot(db, hdfc))?.summary.balance).toBe(K);
+
+      // Close HDFC: its last ₹1,000 goes to spending money, then it's hidden.
+      await addPotMove(db, { kind: 'withdraw', pot_id: hdfc, amount: K, date: today, note: 'Account closed' });
+      await closePot(db, hdfc);
+
+      expect((await getPot(db, sbi))?.summary.balance).toBe(7 * K); // SBI untouched (was +3k with old delete)
+      expect((await listPots(db)).map((p) => p.name)).toEqual(['SBI']);
+      expect((await getPot(db, hdfc))?.archived).toBe(1); // still viewable
+      const after = await getNetWorth(db);
+      expect(after.total).toBe(before.total);
+      expect(after.savings).toBe(before.savings - K);
+      expect(after.inHand).toBe(before.inHand + K);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('13. closing an investment uses what really came back: losses lower Total money, not a spend', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      // A mutual fund of ₹1,00,000 already invested before Vault (nothing else changes when added).
+      const mfId = await saveInvestment(
+        db,
+        { name: 'MF', kind: 'mf', amount: 100 * K, rate_bp: 0, compounding: 'yearly', start_date: today, maturity_date: null },
+        { funding: null }
+      );
+      const before = await getNetWorth(db);
+      const spentBefore = (await loadToday(db, today)).spentToday;
+
+      // Sold for ₹80,000.
+      await closeInvestment(db, (await getInvestment(db, mfId))!, today, { received: 80 * K });
+      const after = await getNetWorth(db);
+      expect(after.investments).toBe(before.investments - 100 * K);
+      expect(after.inHand).toBe(before.inHand + 80 * K); // only what reached the bank
+      expect(after.total).toBe(before.total - 20 * K); // the ₹20,000 loss
+      expect((await loadToday(db, today)).spentToday).toBe(spentBefore); // not a spend
+      expect((await getInvestment(db, mfId))?.received).toBe(80 * K);
+
+      // An FD broken early for more than was put in: the real gain becomes Interest income.
+      const fdId = await saveInvestment(
+        db,
+        { name: 'FD', kind: 'fd', amount: 50 * K, rate_bp: 0, compounding: 'quarterly', start_date: today, maturity_date: '2099-01-01' },
+        { funding: null }
+      );
+      const mid = await getNetWorth(db);
+      const txId = await closeInvestment(db, (await getInvestment(db, fdId))!, today, { received: 51 * K });
+      const interest = await db.getFirstAsync<{ amount: number }>('SELECT amount FROM transactions WHERE id = ?', txId);
+      expect(interest?.amount).toBe(K);
+      expect((await getNetWorth(db)).total).toBe(mid.total + K);
+
+      // Drive / file backup keeps the amount received.
+      const totalBefore = (await getNetWorth(db)).total;
+      await restoreBackup(db, JSON.parse(JSON.stringify(await createBackup(db))));
+      expect((await getInvestment(db, mfId))?.received).toBe(80 * K);
+      expect((await getNetWorth(db)).total).toBe(totalBefore);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('14. M3–M7: linked savings entries are protected, newer backups refused, plans follow payday, account limits', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const savingCats = await listCategories(db, 'saving');
+      const incomeCats = await listCategories(db, 'income');
+
+      // M3: the savings entry an FD created can't be edited or deleted on its own.
+      const fdId = await saveInvestment(
+        db,
+        { name: 'SBI FD', kind: 'fd', amount: 10 * K, rate_bp: 700, compounding: 'quarterly', start_date: today, maturity_date: '2099-01-01' },
+        { funding: 'month' }
+      );
+      const txId = (await getInvestment(db, fdId))!.saving_tx_id!;
+      const before = await getNetWorth(db);
+      await expect(deleteTransaction(db, txId)).rejects.toThrow('belongs to SBI FD');
+      await expect(
+        updateTransaction(db, txId, { type: 'saving', category_id: savingCats[0].id, amount: K, note: '', date: today })
+      ).rejects.toThrow('belongs to SBI FD');
+      expect(await getNetWorth(db)).toMatchObject({ inHand: before.inHand, savings: before.savings });
+
+      // M4: a backup from a newer Vault is refused and nothing changes.
+      const newer = { ...(await createBackup(db)), schemaVersion: SCHEMA_VERSION + 1, transactions: [] };
+      await expect(restoreBackup(db, newer)).rejects.toThrow('newer version');
+      expect((await getNetWorth(db)).total).toBe(before.total);
+
+      // M5: payday 1st → 5th moves this month's plan to the new dates.
+      await setPaydayDay(db, 1);
+      const now = new Date();
+      const oldCycle = cycleFor(now, 1);
+      await savePaydayPlan(db, {
+        cycle: oldCycle,
+        income: 40 * K,
+        split: { needs: 50, wants: 30, savings: 20 },
+        salaryCategoryId: incomeCats[0].id,
+        savingsCategoryId: null,
+        receivedOn: oldCycle.start,
+      });
+      await setPaydayDay(db, 5);
+      const mid = new Date((fromISO(oldCycle.start) + fromISO(oldCycle.end)) / 2);
+      const newCycle = cycleFor(mid, 5);
+      expect(await getPlanForCycle(db, oldCycle.start)).toBeNull();
+      expect((await getPlanForCycle(db, newCycle.start))?.income).toBe(40 * K);
+
+      // M7: investing more than an account holds is caught.
+      const sbi = await savePot(db, { name: 'SBI', emoji: '🏦', rate_bp: 0, compounding: 'quarterly' });
+      await addPotMove(db, { kind: 'set', pot_id: sbi, amount: 10 * K, date: today });
+      expect(await accountTooLow(db, sbi, 50 * K)).toEqual({ name: 'SBI', balance: 10 * K });
+      expect(await accountTooLow(db, sbi, 10 * K)).toBeNull();
+      expect(await accountTooLow(db, 'month', 50 * K)).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('15. a bill paid this month and then no longer tracked still counts in this month (L1)', async () => {
+    const db = await createTestDb();
+    try {
+      const today = toISODate(new Date());
+      const expenseCats = await listCategories(db, 'expense');
+      const billId = Number(await saveBill(db, { name: 'Rent', amount: 15 * K, category_id: expenseCats[0].id, due_day: 1 }));
+      const bill = (await getBill(db, billId))!;
+      await markBillPaid(db, bill, today, today);
+      await removeBill(db, billId);
+      const occ = await listBillOccurrences(db, today, today);
+      expect(occ).toHaveLength(1);
+      expect(occ[0]).toMatchObject({ paid: true, dueDate: today });
+      expect(occ[0].bill.amount).toBe(15 * K);
     } finally {
       db.close();
     }

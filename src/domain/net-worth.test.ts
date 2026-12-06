@@ -62,6 +62,35 @@ describe('netWorth', () => {
     });
     expect(n).toMatchObject({ inHand: 0, savings: 0, investments: 1_070_000, total: 1_070_000 });
   });
+
+  it('an RD of ₹5,000/month moves money from hand into the RD — total stays the same (H5)', () => {
+    // ₹50,000 in hand, 3 instalments paid (₹15,000), RD worth ₹15,100 with interest.
+    const active = netWorth({
+      opening: 50 * K,
+      totals: { income: 0, expense: 0, saving: 0 },
+      investments: [{ status: 'active', renewed: false, invested: 15 * K, fromSavings: 0, value: 1_510_000, fromHand: 15 * K }],
+    });
+    expect(active).toMatchObject({ inHand: 35 * K, investments: 1_510_000, total: 5_010_000 });
+
+    // Closed after 12 instalments: principal comes back to hand (interest is logged as income).
+    const closed = netWorth({
+      opening: 50 * K,
+      totals: { income: 0, expense: 0, saving: 0 },
+      investments: [{ status: 'closed', renewed: false, invested: 60 * K, fromSavings: 0, value: 0, fromHand: 60 * K }],
+    });
+    expect(closed).toMatchObject({ inHand: 50 * K, investments: 0, total: 50 * K });
+
+    // Renewed: the money stays invested, out of hand.
+    const renewed = netWorth({
+      opening: 50 * K,
+      totals: { income: 0, expense: 0, saving: 0 },
+      investments: [
+        { status: 'closed', renewed: true, invested: 60 * K, fromSavings: 0, value: 0, fromHand: 60 * K },
+        { status: 'active', renewed: false, invested: 60 * K, fromSavings: 0, value: 60 * K },
+      ],
+    });
+    expect(renewed).toMatchObject({ inHand: -10 * K, investments: 60 * K, total: 50 * K });
+  });
 });
 
 it('sets the opening balance from a real bank balance', () => {

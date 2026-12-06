@@ -1,5 +1,5 @@
 import * as Notifications from 'expo-notifications';
-import { AndroidImportance } from 'expo-notifications';
+import { AndroidImportance, AndroidNotificationVisibility } from 'expo-notifications';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import { router, type Href } from 'expo-router';
@@ -34,12 +34,19 @@ const ID_PREFIX = 'v-';
 const LEGACY = ['nightly-checkin', 'weekly-review'];
 const LEGACY_PREFIXES = ['bill-', 'maturity-'];
 
+/**
+ * "-p" = private: on a locked phone Android hides the text (amounts) — "Contents hidden".
+ * Android can't change an existing channel's lock-screen setting, so these are new ids; the old
+ * ones are deleted in ensureChannels().
+ */
 const CHANNELS: Record<NotifyGroup, { id: string; name: string; importance: AndroidImportance }> = {
-  habits: { id: 'habits', name: 'Daily habits', importance: AndroidImportance.DEFAULT },
-  spending: { id: 'spending', name: 'Spending alerts', importance: AndroidImportance.HIGH },
-  good: { id: 'good-news', name: 'Good news', importance: AndroidImportance.DEFAULT },
-  money: { id: 'money', name: 'Payday & money', importance: AndroidImportance.HIGH },
+  habits: { id: 'habits-p', name: 'Daily habits', importance: AndroidImportance.DEFAULT },
+  spending: { id: 'spending-p', name: 'Spending alerts', importance: AndroidImportance.HIGH },
+  good: { id: 'good-news-p', name: 'Good news', importance: AndroidImportance.DEFAULT },
+  money: { id: 'money-p', name: 'Payday & money', importance: AndroidImportance.HIGH },
+  friendly: { id: 'friendly-p', name: 'Friendly nudges', importance: AndroidImportance.DEFAULT },
 };
+const OLD_CHANNELS = ['reminders', 'habits', 'spending', 'good-news', 'money', 'friendly'];
 
 // Per-phone state (not backed up): what was already sent.
 const SENT_KEY = 'device.notify.sent';
@@ -67,17 +74,20 @@ export type ReminderSettings = {
   /** Good news (weekly recap, month summary, goals). Stored as the old "weekly" flag. */
   weekly: boolean;
   spending: boolean;
+  /** One light message around noon (how's your day, water, tips…). */
+  friendly: boolean;
 };
 
-export type ReminderFlag = 'bills' | 'weekly' | 'spending';
+export type ReminderFlag = 'bills' | 'weekly' | 'spending' | 'friendly';
 
 export async function getReminderSettings(db: SQLiteDatabase): Promise<ReminderSettings> {
-  const [enabled, time, bills, weekly, spending] = await Promise.all([
+  const [enabled, time, bills, weekly, spending, friendly] = await Promise.all([
     getSetting(db, 'reminder.checkin'),
     getSetting(db, 'reminder.checkinTime'),
     getSetting(db, 'reminder.bills'),
     getSetting(db, 'reminder.weekly'),
     getSetting(db, 'reminder.spending'),
+    getSetting(db, 'reminder.friendly'),
   ]);
   return {
     enabled: enabled === '1',
@@ -85,11 +95,12 @@ export async function getReminderSettings(db: SQLiteDatabase): Promise<ReminderS
     bills: bills !== '0',
     weekly: weekly !== '0',
     spending: spending !== '0',
+    friendly: friendly !== '0',
   };
 }
 
 function groupsOf(s: ReminderSettings): Record<NotifyGroup, boolean> {
-  return { habits: s.enabled, spending: s.spending, good: s.weekly, money: s.bills };
+  return { habits: s.enabled, spending: s.spending, good: s.weekly, money: s.bills, friendly: s.friendly };
 }
 
 export function parseTime(time: string) {
@@ -113,12 +124,15 @@ export async function ensurePermission() {
   return (await Notifications.requestPermissionsAsync()).granted;
 }
 
-/** Turns Daily habits on/off (and sets the evening time). Returns false if permission was denied. */
+/**
+ * Turns Daily habits on/off (and sets the evening time). Returns false if permission was denied.
+ * Saves straight away (so the switch moves instantly); re-planning happens in the background.
+ */
 export async function setCheckinReminder(db: SQLiteDatabase, enabled: boolean, time?: string) {
   if (enabled && !(await ensurePermission())) return false;
   await setSetting(db, 'reminder.checkin', enabled ? '1' : '0');
   if (time) await setSetting(db, 'reminder.checkinTime', time);
-  await syncReminders(db);
+  void syncReminders(db);
   return true;
 }
 
@@ -126,8 +140,45 @@ export async function setCheckinReminder(db: SQLiteDatabase, enabled: boolean, t
 export async function setReminderFlag(db: SQLiteDatabase, key: ReminderFlag, enabled: boolean) {
   if (enabled && !(await ensurePermission())) return false;
   await setSetting(db, `reminder.${key}`, enabled ? '1' : '0');
-  await syncReminders(db);
+  void syncReminders(db);
   return true;
+}
+
+// ── Test & diagnosis ──────────────────────────────────────────────
+
+export type NotifyCheck = {
+  permission: boolean;
+  /** Notification groups the user switched off in Android's settings for Vault. */
+  blockedChannels: string[];
+  scheduled: number;
+};
+
+/**
+ * Settings → "Send a test notification": one now, one in a minute (close the app to check that
+ * the phone lets Vault wake up — Xiaomi/Oppo/Vivo need Autostart). Reports what could block them.
+ */
+export async function sendTestNotifications(): Promise<NotifyCheck> {
+  const permission = await ensurePermission();
+  if (!permission) return { permission, blockedChannels: [], scheduled: 0 };
+  await ensureChannels();
+  const blockedChannels: string[] = [];
+  for (const c of Object.values(CHANNELS)) {
+    const ch = await Notifications.getNotificationChannelAsync(c.id);
+    if (ch && ch.importance === AndroidImportance.NONE) blockedChannels.push(c.name);
+  }
+  // Not "v-…" ids, so a re-plan in the meantime doesn't cancel them.
+  await Notifications.scheduleNotificationAsync({
+    identifier: 'test-now',
+    content: { title: 'Vault test 🔔', body: 'Notifications work. You’ll get one more in a minute.' },
+    trigger: { channelId: CHANNELS.habits.id },
+  });
+  await Notifications.scheduleNotificationAsync({
+    identifier: 'test-later',
+    content: { title: 'Vault test, 1 minute later ⏰', body: 'Reminders reach you even when Vault is closed. 👍' },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(Date.now() + 60_000), channelId: CHANNELS.habits.id },
+  });
+  const scheduled = (await Notifications.getAllScheduledNotificationsAsync()).filter((n) => n.identifier.startsWith(ID_PREFIX)).length;
+  return { permission, blockedChannels, scheduled };
 }
 
 // ── "Already sent" bookkeeping ────────────────────────────────────
@@ -219,6 +270,7 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
     nextPayday: snap.nextPayday,
     payFrequency: snap.payFrequency,
     todayBudget: snap.todayBudget,
+    tomorrowBudget: snap.tomorrowBudget,
     todayLeft: snap.todayLeft,
     spentToday: snap.spentToday,
     customDaily,
@@ -252,40 +304,64 @@ async function buildPlanInput(db: SQLiteDatabase, settings: ReminderSettings): P
 
 async function ensureChannels() {
   await Promise.all(
-    Object.values(CHANNELS).map((c) => Notifications.setNotificationChannelAsync(c.id, { name: c.name, importance: c.importance }))
+    Object.values(CHANNELS).map((c) =>
+      Notifications.setNotificationChannelAsync(c.id, {
+        name: c.name,
+        importance: c.importance,
+        lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
+      })
+    )
   );
-  // The old single "Reminders" channel is replaced by the four above.
-  await Notifications.deleteNotificationChannelAsync('reminders').catch(() => {});
+  // Older channels (single "Reminders", then the public ones) are replaced by the ones above.
+  await Promise.all(OLD_CHANNELS.map((id) => Notifications.deleteNotificationChannelAsync(id).catch(() => {})));
 }
 
-let running: Promise<void> | null = null;
+let tail: Promise<void> = Promise.resolve();
+let pending: Promise<void> | null = null;
 
-/** Re-plans every upcoming notification from the latest data. Safe to call any time. */
+/**
+ * Re-plans every upcoming notification from the latest data. Safe to call any time.
+ * Never runs two at once (they'd cancel each other's work), and many calls in a row
+ * collapse into one waiting re-plan — it reads the latest data when it starts anyway.
+ */
 export function syncReminders(db: SQLiteDatabase): Promise<void> {
-  // Never run two re-plans at once (they'd cancel each other's work).
-  running = (running ?? Promise.resolve()).then(() => replan(db)).catch(() => {});
-  return running;
+  if (pending) return pending;
+  pending = tail
+    .then(() => {
+      pending = null;
+      return replan(db);
+    })
+    .catch(() => {});
+  tail = pending;
+  return pending;
 }
 
 async function replan(db: SQLiteDatabase) {
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
-  await Promise.all(
-    scheduled
+  const ours = async () =>
+    (await Notifications.getAllScheduledNotificationsAsync())
+      .map((n) => n.identifier)
       .filter(
-        (n) =>
-          n.identifier.startsWith(ID_PREFIX) ||
-          LEGACY.includes(n.identifier) ||
-          LEGACY_PREFIXES.some((p) => n.identifier.startsWith(p))
-      )
-      .map((n) => Notifications.cancelScheduledNotificationAsync(n.identifier).catch(() => {}))
-  );
-  if (!(await Notifications.getPermissionsAsync()).granted) return;
-  await ensureChannels();
+        (id) => id.startsWith(ID_PREFIX) || LEGACY.includes(id) || LEGACY_PREFIXES.some((p) => id.startsWith(p))
+      );
+  const cancel = (ids: string[]) =>
+    Promise.all(ids.map((id) => Notifications.cancelScheduledNotificationAsync(id).catch(() => {})));
 
+  if (!(await Notifications.getPermissionsAsync()).granted) {
+    await cancel(await ours());
+    return;
+  }
+
+  // Work out the new plan FIRST. If anything here fails (DB busy, not migrated yet…) the reminders
+  // already scheduled stay in place instead of being wiped.
   const settings = await getReminderSettings(db);
   const input = await buildPlanInput(db, settings);
   const fired = await firedPlannedToday(db, input.today);
   const plan = planNotifications(input);
+  await ensureChannels();
+
+  // Then swap: drop old ones that aren't in the new plan (same ids are simply replaced).
+  const keep = new Set(plan.map((n) => `${ID_PREFIX}${n.id}`.slice(0, 120)));
+  await cancel((await ours()).filter((id) => !keep.has(id)));
   await setSetting(
     db,
     PLANNED_KEY,
@@ -295,20 +371,30 @@ async function replan(db: SQLiteDatabase) {
       times: plan.filter((n) => isoDay(n.at) === input.today).map((n) => n.at.getTime()),
     })
   );
-  for (const n of plan) {
-    await Notifications.scheduleNotificationAsync({
-      identifier: `${ID_PREFIX}${n.id}`.slice(0, 120),
-      content: { title: n.title, body: n.body, data: { url: n.url } },
-      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: n.at, channelId: CHANNELS[n.group].id },
-    });
-  }
+  await Promise.all(
+    plan.map((n) =>
+      Notifications.scheduleNotificationAsync({
+        identifier: `${ID_PREFIX}${n.id}`.slice(0, 120),
+        content: { title: n.title, body: n.body, data: { url: n.url } },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: n.at, channelId: CHANNELS[n.group].id },
+      }).catch(() => {})
+    )
+  );
 }
 
 /**
  * Sends alerts that depend on what was just logged (over budget, Needs/Wants used up,
  * a big spend, goal progress, streak milestones). Each one is sent only once.
  */
-export async function sendInstantAlerts(db: SQLiteDatabase) {
+export function sendInstantAlerts(db: SQLiteDatabase): Promise<void> {
+  // One at a time, in the same queue as re-planning: two callers (a screen + the background task)
+  // could otherwise both read "not sent yet" and send the same alert twice.
+  const run = tail.then(() => sendInstantAlertsNow(db)).catch(() => {});
+  tail = run;
+  return run;
+}
+
+async function sendInstantAlertsNow(db: SQLiteDatabase) {
   if (!(await Notifications.getPermissionsAsync()).granted) return;
   const settings = await getReminderSettings(db);
   const groups = groupsOf(settings);

@@ -155,6 +155,8 @@ export type Investment = {
   /** Income transaction for the interest, recorded when it was closed. */
   payout_tx_id: number | null;
   closed_at: string | null;
+  /** Amount really received on close (null = closed at the estimate, or older data). */
+  received: number | null;
   /** 1 when it was renewed into a new investment (its money lives on there). */
   renewed: number;
   /** Pot withdrawal that paid for it, if it came out of a savings pot. */

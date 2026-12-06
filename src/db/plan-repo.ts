@@ -1,7 +1,7 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import type { Cycle, Split } from '@/domain/budget';
-import { DEFAULT_SPLIT, splitAmounts } from '@/domain/budget';
+import { cycleFor, DEFAULT_SPLIT, splitAmounts } from '@/domain/budget';
 import {
   formatSplit,
   isEarned,
@@ -10,6 +10,7 @@ import {
   type PayFrequency,
   type PaySchedule,
 } from '@/domain/pay';
+import { fromISODate } from '@/lib/dates';
 
 import { getSetting, setSetting } from './repo';
 import type { Bucket, BudgetPlan } from './types';
@@ -21,8 +22,34 @@ export async function getPaydayDay(db: SQLiteDatabase) {
   return Number.isInteger(v) && v >= 1 && v <= 31 ? v : DEFAULT_PAYDAY_DAY;
 }
 
-export function setPaydayDay(db: SQLiteDatabase, day: number) {
-  return setSetting(db, 'paydayDay', String(day));
+/**
+ * Changes the payday. Saved salary plans move with it — each to the new pay month that overlaps it
+ * most (the one containing its middle day) — so this month's budget doesn't vanish (owner, 2026-12-05).
+ */
+export async function setPaydayDay(db: SQLiteDatabase, day: number) {
+  const old = await getPaydayDay(db);
+  await db.withExclusiveTransactionAsync(async (tx) => {
+    if (old !== day) {
+      const plans = await tx.getAllAsync<{ id: number; cycle_start: string; cycle_end: string }>(
+        'SELECT id, cycle_start, cycle_end FROM budget_plans ORDER BY cycle_start DESC'
+      );
+      for (const p of plans) {
+        const a = fromISODate(p.cycle_start).getTime();
+        const b = fromISODate(p.cycle_end).getTime();
+        const target = cycleFor(new Date(a + (b - a) / 2), day);
+        if (target.start === p.cycle_start) continue;
+        await tx.runAsync(
+          `UPDATE budget_plans SET cycle_start = ?, cycle_end = ?
+           WHERE id = ? AND NOT EXISTS (SELECT 1 FROM budget_plans WHERE cycle_start = ?)`,
+          target.start,
+          target.end,
+          p.id,
+          target.start
+        );
+      }
+    }
+    await setSetting(tx, 'paydayDay', String(day));
+  });
 }
 
 // ── How you get paid ────────────────────────────────────────────────

@@ -42,3 +42,12 @@ example
 /ios
 /android
 /release
+
+# secrets / signing keys
+.env
+*.jks
+*.keystore
+
+# native module build output
+modules/*/android/build/
+modules/*/android/.cxx/

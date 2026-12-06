@@ -10,7 +10,7 @@ import { getNetWorth, setOpeningBalance } from '@/db/net-worth-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import { openingFor } from '@/domain/net-worth';
 import { useCurrency } from '@/hooks/use-currency';
-import { formatMoney, minorToInput, parseMoney } from '@/lib/money';
+import { formatMoney, isZeroInput, minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 
 type Worth = Awaited<ReturnType<typeof getNetWorth>>;
@@ -26,12 +26,15 @@ function BalanceForm({ worth }: { worth: Worth }) {
   const colors = usePalette();
   const currency = useCurrency();
   const fmt = (m: number) => formatMoney(m, currency);
-  const [text, setText] = useState(worth.opening === null ? '' : minorToInput(Math.max(0, worth.inHand)));
+  // A negative balance isn't pre-filled as 0 — saving that by accident would rewrite history.
+  const short = worth.opening !== null && worth.inHand < 0;
+  const [text, setText] = useState(worth.opening === null || short ? '' : minorToInput(worth.inHand));
   const [error, setError] = useState<string | null>(null);
 
   async function save() {
     const trimmed = text.trim();
-    const amount = trimmed === '' || trimmed === '0' ? 0 : parseMoney(trimmed);
+    if (trimmed === '') return setError('Enter what your bank + wallet show, like 40000.');
+    const amount = isZeroInput(trimmed) ? 0 : parseMoney(trimmed);
     if (amount === null) return setError('Enter the amount, like 40000.');
     await setOpeningBalance(db, openingFor(amount, worth.inHandFromLogs));
     notifyDataChanged();
@@ -50,11 +53,11 @@ function BalanceForm({ worth }: { worth: Worth }) {
   if (returned > 0) rows.push(['+ Taken out of accounts / closed investments', fmt(returned)]);
 
   return (
-    <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-5 p-5" keyboardShouldPersistTaps="handled">
+    <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-5 p-5" keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
       <View className="gap-1">
         <Text className="text-2xl font-bold text-ink">How much do you have right now?</Text>
         <Text className="text-base leading-6 text-muted">
-          Add up your bank account(s) and cash in your wallet — but not your savings or investments, Vault counts those
+          Add up your bank balance and the cash in your wallet — but not your savings or investments, Vault counts those
           separately. You only need to do this once; after that, everything you log keeps it up to date.
         </Text>
       </View>
@@ -74,6 +77,11 @@ function BalanceForm({ worth }: { worth: Worth }) {
             textStyle={{ fontSize: 28, fontWeight: '700', color: colors.text }}
           />
         </Host>
+        {short && !error && (
+          <Text className="text-sm leading-5 text-expense">
+            Vault thinks you’re {fmt(-worth.inHand)} short. Type what your bank shows.
+          </Text>
+        )}
         {error && <Text className="text-sm text-expense">{error}</Text>}
       </View>
 

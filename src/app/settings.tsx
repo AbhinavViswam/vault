@@ -1,9 +1,9 @@
 import Constants from 'expo-constants';
 import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DateTimePicker } from '@expo/ui/community/datetime-picker';
-import { Linking, Platform, ScrollView, View } from 'react-native';
+import { AppState, Linking, Platform, ScrollView, View } from 'react-native';
 
 import { showAlert } from '@/components/alert';
 import { ChoiceSheet, InfoRow, ListSection, NavRow, ToggleRow } from '@/components/list';
@@ -23,23 +23,15 @@ import {
   formatTime,
   getReminderSettings,
   parseTime,
+  sendTestNotifications,
   setCheckinReminder,
   setReminderFlag,
+  syncReminders,
   type ReminderFlag,
 } from '@/notifications/reminders';
-import {
-  confirmDeleteDriveBackup,
-  confirmRestoreFromDrive,
-  formatSyncWhen,
-  promptDriveConnectResult,
-} from '@/sync/prompts';
-import {
-  connectGoogleDrive,
-  disconnectGoogleDrive,
-  pushToDrive,
-  setAutoSync,
-  useSyncState,
-} from '@/sync/sync';
+import { canScheduleExactAlarms, openExactAlarmSettings } from '@/lib/native';
+import { confirmDeleteDriveBackup, confirmRestoreFromDrive, formatSyncWhen, promptDriveConnectResult } from '@/sync/prompts';
+import { connectGoogleDrive, disconnectGoogleDrive, pushToDrive, setAutoSync, useSyncState } from '@/sync/sync';
 
 const PAYDAY_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
@@ -62,6 +54,19 @@ export default function SettingsScreen() {
   const schedule = usePaySchedule();
   const paydayDay = schedule.paydayDay;
   const { data: reminder } = useQuery('reminder', getReminderSettings);
+  // "Alarms & reminders" permission → reminders fire on time. Re-checked when coming back from Android settings.
+  const [exactAlarms, setExactAlarms] = useState(canScheduleExactAlarms);
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s !== 'active') return;
+      const now = canScheduleExactAlarms();
+      setExactAlarms((before) => {
+        if (now && !before) void syncReminders(db); // re-schedule them as exact alarms
+        return now;
+      });
+    });
+    return () => sub.remove();
+  }, [db]);
   const { data: customDaily } = useQuery('dailyBudget', getCustomDailyBudget);
   const [pickingTime, setPickingTime] = useState(false);
   const [choosing, setChoosing] = useState<'currency' | 'payday' | 'frequency' | 'weekday' | null>(null);
@@ -74,13 +79,33 @@ export default function SettingsScreen() {
     notifyDataChanged();
   }
 
+  async function onTestNotification() {
+    const check = await sendTestNotifications();
+    if (!check.permission) {
+      showAlert('Notifications are off', 'Allow notifications for Vault in Android settings, then try again.', [
+        { text: 'Not now', style: 'cancel' },
+        { text: 'Open settings', onPress: () => Linking.openSettings() },
+      ]);
+      return;
+    }
+    const lines = [
+      'You should see one now, and another in a minute — close Vault to check that one arrives too.',
+      check.blockedChannels.length
+        ? `These are switched off in Android’s settings for Vault: ${check.blockedChannels.join(', ')}.`
+        : null,
+      `${check.scheduled} reminder${check.scheduled === 1 ? '' : 's'} planned ahead.`,
+      'No second one? Allow Autostart and set Battery saver to “No restrictions” for Vault.',
+    ].filter(Boolean);
+    showAlert('Test sent 🔔', lines.join('\n\n'), [
+      { text: 'OK' },
+      { text: 'App settings', onPress: () => Linking.openSettings() },
+    ]);
+  }
+
   async function onToggleReminder(enabled: boolean, time?: string) {
     const ok = await setCheckinReminder(db, enabled, time);
     if (!ok) {
-      showAlert(
-        'Notifications are off',
-        'Allow notifications for Vault in Android settings to get your daily reminders.'
-      );
+      showAlert('Notifications are off', 'Allow notifications for Vault in Android settings to get your daily reminders.');
     }
     notifyDataChanged();
   }
@@ -127,18 +152,14 @@ export default function SettingsScreen() {
   // ── Google Drive ────────────────────────────────────────────────
 
   function confirmOverwriteDrive() {
-    showAlert(
-      'Overwrite Google Drive?',
-      "Drive's copy will be replaced with this device's data.",
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Overwrite',
-          style: 'destructive',
-          onPress: () => run(() => pushToDrive(db, { force: true }).then(() => {}), 'Sync failed'),
-        },
-      ]
-    );
+    showAlert('Overwrite Google Drive?', "Drive's copy will be replaced with this device's data.", [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Overwrite',
+        style: 'destructive',
+        onPress: () => run(() => pushToDrive(db, { force: true }).then(() => {}), 'Sync failed'),
+      },
+    ]);
   }
 
   function onConnect() {
@@ -162,24 +183,40 @@ export default function SettingsScreen() {
   function performSyncNow() {
     run(async () => {
       const result = await pushToDrive(db);
-      if (result === 'conflict') {
+      if (result === 'deleted') {
         showAlert(
-          'Drive has newer changes',
-          'Another device updated your Google Drive backup. Choose which copy to keep.',
+          'Drive backup was deleted',
+          'Your Vault backup in Google Drive is gone — maybe it was deleted from another phone. Upload this phone’s data as a new backup, or disconnect Drive here?',
           [
             { text: 'Cancel', style: 'cancel' },
             {
-              text: 'Use Drive data',
-              onPress: () =>
-                confirmRestoreFromDrive({
-                  db,
-                  run,
-                  onDone: () => showAlert('Restored', 'Your data now matches Google Drive.'),
-                }),
+              text: 'Disconnect',
+              style: 'destructive',
+              onPress: () => run(() => disconnectGoogleDrive(db), 'Could not disconnect'),
             },
-            { text: 'Use this device', style: 'destructive', onPress: confirmOverwriteDrive },
-          ]
+            {
+              text: 'Upload',
+              onPress: () =>
+                run(async () => {
+                  await pushToDrive(db, { force: true });
+                }, 'Upload failed'),
+            },
+          ],
         );
+      } else if (result === 'conflict') {
+        showAlert('Drive has newer changes', 'Another device updated your Google Drive backup. Choose which copy to keep.', [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Use Drive data',
+            onPress: () =>
+              confirmRestoreFromDrive({
+                db,
+                run,
+                onDone: () => showAlert('Restored', 'Your data now matches Google Drive.'),
+              }),
+          },
+          { text: 'Use this device', style: 'destructive', onPress: confirmOverwriteDrive },
+        ]);
       }
     }, 'Sync failed');
   }
@@ -192,7 +229,7 @@ export default function SettingsScreen() {
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sync now', onPress: performSyncNow },
       ],
-      { icon: 'cloud_sync', tone: 'brand' }
+      { icon: 'cloud_sync', tone: 'brand' },
     );
   }
 
@@ -211,7 +248,7 @@ export default function SettingsScreen() {
           onPress: () => confirmDeleteDriveBackup({ db, run }),
         },
         { text: 'Cancel', style: 'cancel' },
-      ]
+      ],
     );
   }
 
@@ -249,15 +286,17 @@ export default function SettingsScreen() {
               showAlert('Restored', 'Your data has been restored.');
             }, 'Restore failed'),
         },
-      ]
+      ],
     );
   }
 
-  const drive = sync.conflict
-    ? 'Another device changed your Drive backup. Tap “Sync now” to choose which copy to keep.'
-    : sync.error
-      ? `Last sync failed: ${sync.error}`
-      : 'Stored privately in a hidden Vault folder in your Google Drive. Changes upload automatically.';
+  const drive = sync.remoteDeleted
+    ? 'Your Drive backup was deleted. Tap “Sync now” to upload this phone’s data again or disconnect.'
+    : sync.conflict
+      ? 'Another device changed your Drive backup. Tap “Sync now” to choose which copy to keep.'
+      : sync.error
+        ? `Last sync failed: ${sync.error}`
+        : 'Stored privately in a hidden Vault folder in your Google Drive. Changes upload automatically.';
 
   return (
     <View className="flex-1 bg-canvas dark:bg-neutral-950">
@@ -297,7 +336,12 @@ export default function SettingsScreen() {
             onPress={() => router.push('/payday')}
           />
           <NavRow icon="receipt_long" iconColor="#d97706" label="Bills" onPress={() => router.push('/bills')} />
-          <NavRow icon="category" iconColor="#db2777" label="Needs & Wants categories" onPress={() => router.push('/categories')} />
+          <NavRow
+            icon="category"
+            iconColor="#db2777"
+            label="Needs & Wants categories"
+            onPress={() => router.push('/categories')}
+          />
           <NavRow
             icon="currency_rupee"
             label="Currency"
@@ -308,7 +352,7 @@ export default function SettingsScreen() {
 
         <ListSection
           title="Reminders"
-          footer="Never more than 3 a day — bills and maturities due today always come through. Tap any notification to jump to the right screen.">
+          footer="Never more than 3 a day (plus one friendly nudge) — your evening reminder and bills or maturities due today always come through. Tap any notification to jump to the right screen.">
           <ToggleRow
             icon="wb_sunny"
             iconColor="#f97316"
@@ -349,7 +393,17 @@ export default function SettingsScreen() {
             value={reminder?.bills ?? true}
             onChange={(v) => onToggleFlag('bills', v)}
           />
-          {AUTOSTART_BRANDS.test(Platform.OS === 'android' ? `${Platform.constants.Manufacturer} ${Platform.constants.Brand}` : '') && (
+          <ToggleRow
+            icon="sentiment_satisfied"
+            iconColor="#0ea5e9"
+            label="Friendly nudges"
+            detail="One a day around noon: how’s your day, water, money tips"
+            value={reminder?.friendly ?? true}
+            onChange={(v) => onToggleFlag('friendly', v)}
+          />
+          {AUTOSTART_BRANDS.test(
+            Platform.OS === 'android' ? `${Platform.constants.Manufacturer} ${Platform.constants.Brand}` : '',
+          ) && (
             <NavRow
               icon="rocket_launch"
               label="Keep reminders accurate"
@@ -361,11 +415,31 @@ export default function SettingsScreen() {
                   [
                     { text: 'Not now', style: 'cancel' },
                     { text: 'Open settings', onPress: () => Linking.openSettings() },
-                  ]
+                  ],
                 )
               }
             />
           )}
+          {exactAlarms !== null && (
+            <NavRow
+              icon="alarm"
+              label="On-time reminders"
+              value={exactAlarms ? 'On' : 'Allow'}
+              onPress={() =>
+                exactAlarms
+                  ? showAlert('On-time reminders are on', 'Your reminders arrive at the exact time you set.')
+                  : showAlert(
+                      'Get reminders on time',
+                      'Without this, Android may delay reminders by a few minutes to save battery.\n\nOn the next screen, turn on “Allow setting alarms and reminders” for Vault.',
+                      [
+                        { text: 'Not now', style: 'cancel' },
+                        { text: 'Open settings', onPress: () => void openExactAlarmSettings() },
+                      ],
+                    )
+              }
+            />
+          )}
+          <NavRow icon="notifications_active" label="Send a test notification" onPress={onTestNotification} />
         </ListSection>
 
         <SecuritySection />

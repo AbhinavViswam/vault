@@ -138,6 +138,18 @@ export function flowsUntil(inv: InvestmentTerms, topUps: Flow[], asOf: string): 
   return flows.sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/**
+ * RD/SIP instalments that came out of spending money: each one dated from the day it was added to
+ * Vault (`addedOn`) up to `until` (today, or the close date). Earlier ones were paid before Vault
+ * knew about them — like "Already invested". 0 for lump-sum kinds (they use the funding picker).
+ */
+export function instalmentsFromHand(inv: InvestmentTerms, addedOn: string, until: string) {
+  if (!KIND_INFO[inv.kind].recurring) return 0;
+  return flowsUntil(inv, [], until)
+    .filter((f) => f.date >= addedOn)
+    .reduce((sum, f) => sum + f.amount, 0);
+}
+
 /** Money put in and what it's worth on `asOf`. Growth stops at maturity. */
 export function valueAt(inv: InvestmentTerms, topUps: Flow[], asOf: string) {
   const flows = flowsUntil(inv, topUps, asOf);

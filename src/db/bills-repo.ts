@@ -56,10 +56,20 @@ export async function removeBill(db: SQLiteDatabase, id: number) {
   await db.runAsync('UPDATE bills SET active = 0 WHERE id = ?', id);
 }
 
-/** Every due occurrence of every active bill within [from, to], with paid status. */
+/**
+ * Every due occurrence of every active bill within [from, to], with paid status — plus occurrences
+ * already PAID for bills you've since stopped tracking (that money was still spent this month, and
+ * bill payments are kept out of day-to-day spending, so dropping them would inflate the budget).
+ */
 export async function listBillOccurrences(db: SQLiteDatabase, from: string, to: string) {
-  const [bills, payments] = await Promise.all([
+  const [bills, stopped, payments] = await Promise.all([
     listBills(db),
+    db.getAllAsync<BillWithCategory>(
+      `SELECT b.*, c.name AS category_name FROM bills b JOIN categories c ON c.id = b.category_id
+       WHERE b.active = 0 AND b.id IN (SELECT bill_id FROM bill_payments WHERE due_date BETWEEN ? AND ?)`,
+      from,
+      to
+    ),
     db.getAllAsync<BillPayment>('SELECT * FROM bill_payments WHERE due_date BETWEEN ? AND ?', from, to),
   ]);
   const paid = new Map(payments.map((p) => [`${p.bill_id}:${p.due_date}`, p]));
@@ -70,12 +80,25 @@ export async function listBillOccurrences(db: SQLiteDatabase, from: string, to: 
       out.push({ bill, dueDate, paid: !!p, transactionId: p?.transaction_id ?? null });
     }
   }
+  for (const bill of stopped) {
+    for (const p of payments) {
+      if (p.bill_id === bill.id) out.push({ bill, dueDate: p.due_date, paid: true, transactionId: p.transaction_id });
+    }
+  }
   return out.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
 /** Records the bill's expense transaction and marks that occurrence paid. */
 export async function markBillPaid(db: SQLiteDatabase, bill: Bill, dueDate: string, paidOn: string) {
   await db.withExclusiveTransactionAsync(async (tx) => {
+    // Claim this bill + due date first, in one atomic step. If it's already marked paid (double tap,
+    // two screens out of sync) the claim does nothing and we stop — never a 2nd expense.
+    const claim = await tx.runAsync(
+      'INSERT INTO bill_payments (bill_id, due_date) VALUES (?, ?) ON CONFLICT(bill_id, due_date) DO NOTHING',
+      bill.id,
+      dueDate
+    );
+    if (claim.changes === 0) return;
     const r = await tx.runAsync(
       `INSERT INTO transactions (type, category_id, amount, note, date) VALUES ('expense', ?, ?, ?, ?)`,
       bill.category_id,
@@ -84,11 +107,10 @@ export async function markBillPaid(db: SQLiteDatabase, bill: Bill, dueDate: stri
       paidOn
     );
     await tx.runAsync(
-      `INSERT INTO bill_payments (bill_id, due_date, transaction_id) VALUES (?, ?, ?)
-       ON CONFLICT(bill_id, due_date) DO UPDATE SET transaction_id = excluded.transaction_id`,
+      'UPDATE bill_payments SET transaction_id = ? WHERE bill_id = ? AND due_date = ?',
+      r.lastInsertRowId,
       bill.id,
-      dueDate,
-      r.lastInsertRowId
+      dueDate
     );
   });
 }

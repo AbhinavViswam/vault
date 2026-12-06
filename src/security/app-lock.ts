@@ -2,6 +2,8 @@ import * as Crypto from 'expo-crypto';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
+
+import { elapsedRealtime, setHiddenInRecents } from '@/lib/native';
 import { AppState } from 'react-native';
 
 import { FREE_ATTEMPTS, lockoutSeconds, shouldRelock } from '@/domain/pin';
@@ -23,6 +25,11 @@ type Config = {
   failed: number;
   /** Epoch ms until which PIN entry is blocked. */
   blockedUntil: number;
+  /**
+   * The same wait on the phone's since-boot clock, which moving the date/time can't skip.
+   * `from` tells us if the phone rebooted since (then only the wall clock is left to go by).
+   */
+  blockedUptime?: { from: number; until: number };
 };
 
 const EMPTY: Config = { enabled: false, salt: '', hash: '', biometric: false, timeout: 0, failed: 0, blockedUntil: 0 };
@@ -39,8 +46,14 @@ export type LockState = {
 let config: Config = EMPTY;
 let state: LockState = { ready: false, enabled: false, locked: false, biometric: false, timeout: 0, blockedUntil: 0 };
 const listeners = new Set<() => void>();
+let hiddenInRecents: boolean | null = null;
 
 function emit() {
+  // App lock on → keep balances out of the recent-apps preview.
+  if (hiddenInRecents !== config.enabled) {
+    hiddenInRecents = config.enabled;
+    void setHiddenInRecents(config.enabled);
+  }
   state = {
     ...state,
     enabled: config.enabled,
@@ -76,6 +89,11 @@ async function hashPin(pin: string, salt: string) {
 let awaySince: number | null = null;
 /** True while a system prompt (fingerprint / phone PIN) is on screen — it pauses the app. */
 let systemPromptOpen = false;
+
+/** Current setting, outside React (e.g. the rescue screen right after initAppLock). */
+export function isLockEnabled() {
+  return config.enabled;
+}
 
 export async function initAppLock() {
   try {
@@ -114,23 +132,38 @@ function unlock() {
 /** Sets (or changes) the PIN and turns the lock on. */
 export async function setPin(pin: string) {
   const salt = Crypto.randomUUID();
-  await save({ ...config, enabled: true, salt, hash: await hashPin(pin, salt), failed: 0, blockedUntil: 0 });
+  await save({ ...config, enabled: true, salt, hash: await hashPin(pin, salt), failed: 0, blockedUntil: 0, blockedUptime: undefined });
   unlock();
 }
 
 export type PinResult = { ok: true } | { ok: false; triesLeft: number; blockedUntil: number };
 
+/** Ms of wrong-PIN wait left — by the since-boot clock when possible, so changing the time doesn't help. */
+function waitLeftMs() {
+  const up = elapsedRealtime();
+  const b = config.blockedUptime;
+  if (b && up !== null && up >= b.from) return Math.max(0, b.until - up);
+  return Math.max(0, config.blockedUntil - Date.now());
+}
+
 export async function checkPin(pin: string): Promise<PinResult> {
-  if (Date.now() < config.blockedUntil) return { ok: false, triesLeft: 0, blockedUntil: config.blockedUntil };
+  const left = waitLeftMs();
+  if (left > 0) {
+    // Keep the on-screen countdown honest even if the clock was moved.
+    if (Math.abs(config.blockedUntil - (Date.now() + left)) > 2000) await save({ ...config, blockedUntil: Date.now() + left });
+    return { ok: false, triesLeft: 0, blockedUntil: config.blockedUntil };
+  }
   if ((await hashPin(pin, config.salt)) === config.hash) {
-    await save({ ...config, failed: 0, blockedUntil: 0 });
+    await save({ ...config, failed: 0, blockedUntil: 0, blockedUptime: undefined });
     unlock();
     return { ok: true };
   }
   const failed = config.failed + 1;
   const wait = lockoutSeconds(failed);
   const blockedUntil = wait ? Date.now() + wait * 1000 : 0;
-  await save({ ...config, failed, blockedUntil });
+  const up = elapsedRealtime();
+  const blockedUptime = wait && up !== null ? { from: up, until: up + wait * 1000 } : undefined;
+  await save({ ...config, failed, blockedUntil, blockedUptime });
   return { ok: false, triesLeft: Math.max(0, FREE_ATTEMPTS - failed), blockedUntil };
 }
 
@@ -229,7 +262,7 @@ export async function unlockWithBiometrics() {
     disableDeviceFallback: true,
   });
   if (res.ok) {
-    await save({ ...config, failed: 0, blockedUntil: 0 });
+    await save({ ...config, failed: 0, blockedUntil: 0, blockedUptime: undefined });
     unlock();
   }
   return res;

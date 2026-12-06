@@ -22,7 +22,7 @@ const DEFAULT_CATEGORIES: Record<TxType, string[]> = {
 /** Default Needs/Wants split for spend categories (anything not listed is a Want). */
 export const DEFAULT_NEEDS = ['Groceries', 'Transport', 'Rent', 'Bills', 'Health', 'Education'];
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /** Runs once per app start via `SQLiteProvider.onInit`. Uses `PRAGMA user_version` for migrations. */
 export async function migrateDbIfNeeded(db: SQLiteDatabase) {
@@ -237,7 +237,18 @@ export async function migrateDbIfNeeded(db: SQLiteDatabase) {
     version = 8;
   }
 
-  // Next migration: `if (version === 8) { ...; PRAGMA user_version = 9 }`
+  if (version === 8) {
+    // What you really got back when an investment was closed (null = the estimate was used).
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(`
+        ALTER TABLE investments ADD COLUMN received INTEGER;
+        PRAGMA user_version = 9;
+      `);
+    });
+    version = 9;
+  }
+
+  // Next migration: `if (version === 9) { ...; PRAGMA user_version = 10 }`
 }
 
 /** Fills in a bucket for any category that has none (new installs, upgrades, old backups). */

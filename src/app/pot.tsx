@@ -30,7 +30,7 @@ export default function PotScreen() {
       router.push({ pathname: '/transaction', params: { id: String(e.id) } });
       return;
     }
-    showAlert('Remove this entry?', 'The pot’s balance will be worked out again without it.', [
+    showAlert('Remove this entry?', 'The account’s balance will be worked out again without it.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
@@ -48,14 +48,15 @@ export default function PotScreen() {
       <Stack.Screen
         options={{
           title: pot.name,
-          headerRight: () => (
-            <Pressable
-              hitSlop={10}
-              accessibilityLabel="Edit account"
-              onPress={() => router.push({ pathname: '/pot-edit', params: { id } })}>
-              <Icon name="edit" size={22} color={colors.text} />
-            </Pressable>
-          ),
+          headerRight: () =>
+            pot.archived ? null : (
+              <Pressable
+                hitSlop={10}
+                accessibilityLabel="Edit account"
+                onPress={() => router.push({ pathname: '/pot-edit', params: { id } })}>
+                <Icon name="edit" size={22} color={colors.text} />
+              </Pressable>
+            ),
         }}
       />
       <ScrollView className="flex-1 bg-canvas" contentContainerClassName="gap-4 p-5 pb-16">
@@ -66,22 +67,29 @@ export default function PotScreen() {
           {pot.rate_bp > 0 && (
             <Text className="text-sm font-semibold text-income">
               {pot.summary.interest >= 0 ? '+' : '−'}
-              {fmt(Math.abs(pot.summary.interest))} interest · {formatRate(pot.rate_bp)} {COMPOUNDING_LABEL[pot.compounding].toLowerCase()}
+              {fmt(Math.abs(pot.summary.interest))} interest · {formatRate(pot.rate_bp)}{' '}
+              {COMPOUNDING_LABEL[pot.compounding].toLowerCase()}
             </Text>
           )}
         </Card>
 
-        <View className="flex-row gap-3">
-          <Action icon="add" label="Add" color="#2563eb" onPress={() => go('add')} />
-          <Action icon="arrow_downward" label="Withdraw" color="#16a34a" onPress={() => go('withdraw')} />
-          <Action icon="shopping_bag" label="Spend" color="#e11d48" onPress={() => go('spend')} />
-          <Action icon="swap_horiz" label="Move" color={colors.brand} onPress={() => go('transfer')} />
-          <Action icon="fact_check" label="Correct" color="#d97706" onPress={() => go('set')} />
-        </View>
+        {pot.archived ? (
+          <Text className="text-center text-sm text-muted">This account is closed. Its history is kept below.</Text>
+        ) : (
+          <View className="flex-row gap-3">
+            <Action icon="add" label="Add" color="#2563eb" onPress={() => go('add')} />
+            <Action icon="arrow_downward" label="Withdraw" color="#16a34a" onPress={() => go('withdraw')} />
+            <Action icon="shopping_bag" label="Spend" color="#e11d48" onPress={() => go('spend')} />
+            <Action icon="swap_horiz" label="Move" color={colors.brand} onPress={() => go('transfer')} />
+            <Action icon="fact_check" label="Correct" color="#d97706" onPress={() => go('set')} />
+          </View>
+        )}
 
         <Text className="mt-2 text-base font-bold text-ink">History</Text>
         {history && history.length === 0 && (
-          <Text className="text-sm text-muted">Nothing here yet. Tap Add to put money in, or Correct to enter today’s balance.</Text>
+          <Text className="text-sm text-muted">
+            Nothing here yet. Tap Add to put money in, or Correct to enter today’s balance.
+          </Text>
         )}
         {history && history.length > 0 && (
           <Card className="overflow-hidden">
@@ -95,7 +103,11 @@ export default function PotScreen() {
                     {entryTitle(e)}
                   </Text>
                   <Text className="text-xs text-muted">
-                    {fromISODate(e.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}
+                    {fromISODate(e.date).toLocaleDateString(undefined, {
+                      day: 'numeric',
+                      month: 'short',
+                      year: 'numeric',
+                    })}
                     {e.note && e.kind !== 'deposit' ? ` · ${e.note}` : ''}
                   </Text>
                 </View>
@@ -114,7 +126,9 @@ export default function PotScreen() {
 
 function Action({ icon, label, color, onPress }: { icon: IconName; label: string; color: string; onPress: () => void }) {
   return (
-    <Pressable onPress={onPress} className="flex-1 items-center gap-1.5 rounded-2xl bg-white py-3 active:opacity-70 dark:bg-neutral-900">
+    <Pressable
+      onPress={onPress}
+      className="flex-1 items-center gap-1.5 rounded-2xl bg-white py-3 active:opacity-70 dark:bg-neutral-900">
       <View className="h-10 w-10 items-center justify-center rounded-full" style={{ backgroundColor: `${color}1f` }}>
         <Icon name={icon} size={22} color={color} />
       </View>

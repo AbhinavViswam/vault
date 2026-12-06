@@ -28,6 +28,8 @@ export type Snapshot = {
   spent: Split;
   unpaidBills: number;
   todayBudget: number | null;
+  /** Tomorrow's budget if nothing more is spent today. */
+  tomorrowBudget?: number | null;
   todayLeft: number | null;
   spentToday: number;
   streak: { current: number; best: number; loggedToday: boolean };

@@ -1,12 +1,17 @@
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { View } from 'react-native';
 
 import { PinPad, PinSetup } from '@/components/pin-pad';
-import { checkPin, setPin, useLockState } from '@/security/app-lock';
+import { checkPin, setBiometricUnlock, setLockTimeout, setPin, turnOffLock, useLockState } from '@/security/app-lock';
 
-/** Set up the app lock, or change the PIN (asks for the current one first). */
+/**
+ * Set up the app lock, or change the PIN — and confirm the PIN before weakening the lock:
+ * `action=off` (turn it off), `action=biometric-off`, `action=timeout&seconds=…`.
+ * Someone handed the unlocked phone can't switch the lock off without knowing the PIN.
+ */
 export default function AppLockScreen() {
+  const { action, seconds } = useLocalSearchParams<{ action?: 'off' | 'biometric-off' | 'timeout'; seconds?: string }>();
   const lock = useLockState();
   const [verified, setVerified] = useState(!lock.enabled);
   const [error, setError] = useState<string | null>(null);
@@ -24,11 +29,17 @@ export default function AppLockScreen() {
         />
       ) : (
         <PinPad
-          title="Enter your current PIN"
+          title={action ? 'Enter your PIN to confirm' : 'Enter your current PIN'}
           error={error}
           resetKey={reset}
           onComplete={async (pin) => {
             const res = await checkPin(pin);
+            if (res.ok && action) {
+              if (action === 'off') await turnOffLock();
+              else if (action === 'biometric-off') await setBiometricUnlock(false);
+              else if (action === 'timeout') await setLockTimeout(Number(seconds) || 0);
+              return router.back();
+            }
             if (res.ok) return setVerified(true);
             setReset((r) => r + 1);
             setError(res.blockedUntil > Date.now() ? 'Too many wrong tries — wait a bit.' : 'Wrong PIN.');

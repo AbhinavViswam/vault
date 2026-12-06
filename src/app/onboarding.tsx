@@ -1,8 +1,8 @@
 import { Host, Picker, TextInput } from '@expo/ui';
 import { type Href, router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ActivityIndicator, BackHandler, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { showAlert } from '@/components/alert';
@@ -25,6 +25,7 @@ import { getReminderSettings, setCheckinReminder } from '@/notifications/reminde
 import { biometricErrorMessage, biometricSupport, setBiometricUnlock, useLockState } from '@/security/app-lock';
 import { promptDriveConnectResult } from '@/sync/prompts';
 import { connectGoogleDrive } from '@/sync/sync';
+import { useSaveGuard } from '@/hooks/use-save-guard';
 
 const HOME = '/' as Href;
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
@@ -39,6 +40,16 @@ export default function OnboardingScreen() {
   const [frequency, setFrequency] = useState<PayFrequency>('monthly');
   const next = () => setStep(ORDER[ORDER.indexOf(step) + 1]);
   const back = () => setStep(ORDER[Math.max(0, ORDER.indexOf(step) - 1)]);
+
+  // Android back button: previous step (not "exit the app"). On the first step it behaves normally.
+  useEffect(() => {
+    if (step === 'welcome') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setStep((s) => ORDER[Math.max(0, ORDER.indexOf(s) - 1)]);
+      return true;
+    });
+    return () => sub.remove();
+  }, [step]);
 
   async function finish(planNow: boolean) {
     await setSetting(db, 'onboarded', '1');
@@ -94,7 +105,7 @@ function Page({
 }) {
   return (
     <View className="flex-1">
-      <ScrollView contentContainerClassName="gap-6 p-6 pt-8" keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerClassName="gap-6 p-6 pt-8" keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
         <View className="gap-2">
           <Text className="text-3xl font-bold text-ink">{title}</Text>
           {subtitle ? <Text className="text-base leading-6 text-muted">{subtitle}</Text> : null}
@@ -297,7 +308,7 @@ function Balance({ currency, onNext }: { currency: string; onNext: () => void })
   return (
     <Page
       title="How much do you have right now?"
-      subtitle="Add up your bank account(s) and the cash in your wallet. Don’t include savings or FDs — those come next."
+      subtitle="Add up your bank balance and the cash in your wallet. Don’t include savings or FDs — those come next."
       footer={
         <>
           <AppButton label={parseMoney(text) ? `Continue with ${formatMoney(parseMoney(text)!, currency)}` : 'Continue'} onPress={save} />
@@ -322,6 +333,7 @@ function Balance({ currency, onNext }: { currency: string; onNext: () => void })
 // ── 4. Existing savings & investments ─────────────────────────────
 
 function Existing({ currency, onNext }: { currency: string; onNext: () => void }) {
+  const { busy, guard } = useSaveGuard();
   const db = useSQLiteContext();
   const colors = usePalette();
   const { data: pots } = useQuery('pots', (d) => listPots(d));
@@ -331,6 +343,8 @@ function Existing({ currency, onNext }: { currency: string; onNext: () => void }
   const [formKey, setFormKey] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fmt = (m: number) => formatMoney(m, currency);
+
+  const addPotOnce = guard(addPot);
 
   async function addPot() {
     const amount = parseMoney(amountText);
@@ -405,7 +419,7 @@ function Existing({ currency, onNext }: { currency: string; onNext: () => void }
           />
         </Host>
         {error && <Text className="text-sm text-expense">{error}</Text>}
-        <AppButton label="Add account" variant="outlined" icon="add" onPress={addPot} />
+        <AppButton label="Add account" variant="outlined" icon="add" busy={busy} onPress={addPotOnce} />
       </Card>
 
       <Pressable

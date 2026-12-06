@@ -74,10 +74,17 @@ export async function createTransaction(db: SQLiteDatabase, input: TransactionIn
 }
 
 export async function updateTransaction(db: SQLiteDatabase, id: number, input: TransactionInput) {
+  await assertNotLinked(db, id);
   await db.runAsync(
     `UPDATE transactions
      SET type = ?, category_id = ?, amount = ?, note = ?, date = ?, goal_id = ?,
-         pot_id = CASE WHEN ? IN ('saving', 'expense') THEN COALESCE(?, CASE WHEN ? THEN NULL ELSE pot_id END) ELSE NULL END,
+         pot_id = CASE
+           WHEN ? NOT IN ('saving', 'expense') THEN NULL
+           -- Type changed (saving ↔ spend): the old account link meant the opposite, so drop it
+           -- unless a new account was chosen explicitly.
+           WHEN type <> ? THEN ?
+           ELSE COALESCE(?, CASE WHEN ? THEN NULL ELSE pot_id END)
+         END,
          updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
      WHERE id = ?`,
     input.type,
@@ -87,6 +94,8 @@ export async function updateTransaction(db: SQLiteDatabase, id: number, input: T
     input.date,
     input.type === 'saving' ? (input.goal_id ?? null) : null,
     input.type,
+    input.type,
+    input.pot_id ?? null,
     input.pot_id ?? null,
     // pot_id: null clears it; undefined keeps what's there.
     input.pot_id === null ? 1 : 0,
@@ -94,7 +103,29 @@ export async function updateTransaction(db: SQLiteDatabase, id: number, input: T
   );
 }
 
+/**
+ * The investment a savings entry was created for (its funding, or a top-up), if any. Such entries
+ * are managed from the investment — editing/deleting them alone would break Total money.
+ */
+export function linkedInvestment(db: SQLiteDatabase, txId: number) {
+  return db.getFirstAsync<{ id: number; name: string; kind: string }>(
+    `SELECT id, name, kind FROM investments WHERE saving_tx_id = ?
+     UNION ALL
+     SELECT i.id, i.name, i.kind FROM investment_topups t JOIN investments i ON i.id = t.investment_id
+     WHERE t.transaction_id = ?
+     LIMIT 1`,
+    txId,
+    txId
+  );
+}
+
+async function assertNotLinked(db: SQLiteDatabase, id: number) {
+  const inv = await linkedInvestment(db, id);
+  if (inv) throw new Error(`This entry belongs to ${inv.name}. Change or remove it from the investment.`);
+}
+
 export async function deleteTransaction(db: SQLiteDatabase, id: number) {
+  await assertNotLinked(db, id);
   // A deleted bill payment makes the bill unpaid again.
   await db.runAsync('DELETE FROM bill_payments WHERE transaction_id = ?', id);
   await db.runAsync('DELETE FROM transactions WHERE id = ?', id);

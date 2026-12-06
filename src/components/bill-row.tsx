@@ -1,4 +1,5 @@
 import { useSQLiteContext } from 'expo-sqlite';
+import { useRef } from 'react';
 import { Pressable, Text, View } from 'react-native';
 
 import { markBillPaid, unmarkBillPaid, type BillOccurrence } from '@/db/bills-repo';
@@ -23,8 +24,10 @@ export function BillRow({ occ, currency }: { occ: BillOccurrence; currency: stri
   const db = useSQLiteContext();
   const today = toISODate(new Date());
   const status = billStatus(occ.dueDate, occ.paid, today);
+  const busy = useRef(false); // ignore taps while a mark-paid is still saving
 
   async function toggle() {
+    if (busy.current) return;
     if (occ.paid) {
       showAlert('Mark as unpaid?', `This also deletes the ${occ.bill.name} expense it recorded.`, [
         { text: 'Cancel', style: 'cancel' },
@@ -39,8 +42,13 @@ export function BillRow({ occ, currency }: { occ: BillOccurrence; currency: stri
       ]);
       return;
     }
-    await markBillPaid(db, occ.bill, occ.dueDate, today);
-    notifyDataChanged();
+    busy.current = true;
+    try {
+      await markBillPaid(db, occ.bill, occ.dueDate, today);
+      notifyDataChanged();
+    } finally {
+      busy.current = false;
+    }
   }
 
   const dueText = occ.paid

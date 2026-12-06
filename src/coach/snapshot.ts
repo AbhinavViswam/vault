@@ -51,6 +51,7 @@ export async function loadSnapshot(db: SQLiteDatabase): Promise<Snapshot> {
     spent,
     unpaidBills: t.allBills.filter((b) => !b.paid).reduce((s, b) => s + b.bill.amount, 0),
     todayBudget: t.budget,
+    tomorrowBudget: t.tomorrow,
     todayLeft: t.left,
     spentToday: t.spentToday,
     streak: t.streak,

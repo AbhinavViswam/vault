@@ -31,15 +31,23 @@ export function formatMoney(minor: number, currency: string) {
   return formatter(currency, minor % 100 !== 0).format(minor / 100);
 }
 
+/** Largest amount accepted (₹1,000 crore / 10 billion) — far above any real entry, safely inside JS/SQLite integers. */
+export const MAX_MINOR = 1_000_000_000_000;
+
 /**
  * Parses user input like "1,250.5" into minor units (125050).
- * Returns `null` for empty, invalid, zero or negative input.
+ * Returns `null` for empty, invalid, zero, negative or absurdly large input.
  */
 export function parseMoney(input: string): number | null {
   const cleaned = input.replace(/[,\s]/g, '');
   if (!/^\d+(\.\d{0,2})?$/.test(cleaned)) return null;
   const minor = Math.round(Number(cleaned) * 100);
-  return minor > 0 ? minor : null;
+  return minor > 0 && minor <= MAX_MINOR ? minor : null;
+}
+
+/** "0", "0.00", "00" … — a deliberate zero (e.g. "this account is empty now"). */
+export function isZeroInput(input: string) {
+  return /^0+([.,]0*)?$/.test(input.replace(/\s/g, ''));
 }
 
 /** Minor units → plain editable string ("1250.5"). */

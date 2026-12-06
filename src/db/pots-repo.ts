@@ -131,15 +131,18 @@ export async function savePot(db: SQLiteDatabase, input: PotInput, id?: number) 
 }
 
 /**
- * Deletes a pot. Savings that were in it stay in your history (just not in a pot);
- * its withdrawals/transfers/corrections are removed.
+ * Closes (hides) an account. Its history stays exactly as it was — deleting moves/links would
+ * rewrite the past and change other balances. Move any money out first (withdraw or transfer).
  */
-export async function removePot(db: SQLiteDatabase, id: number) {
-  await db.withTransactionAsync(async () => {
-    await db.runAsync('UPDATE transactions SET pot_id = NULL WHERE pot_id = ?', id);
-    await db.runAsync('DELETE FROM pot_moves WHERE pot_id = ? OR to_pot_id = ?', id, id);
-    await db.runAsync('DELETE FROM pots WHERE id = ?', id);
-  });
+export async function closePot(db: SQLiteDatabase, id: number) {
+  await db.runAsync('UPDATE pots SET archived = 1 WHERE id = ?', id);
+}
+
+/** If `funding` is an account that holds less than `amount`, returns it (to say "There's only ₹X in SBI"). */
+export async function accountTooLow(db: SQLiteDatabase, funding: unknown, amount: number) {
+  if (typeof funding !== 'number') return null;
+  const pot = await getPot(db, funding);
+  return pot && amount > pot.summary.balance ? { name: pot.name, balance: pot.summary.balance } : null;
 }
 
 export async function addPotMove(

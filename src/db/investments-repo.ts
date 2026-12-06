@@ -213,16 +213,19 @@ export async function setCurrentValue(db: SQLiteDatabase, id: number, value: num
 }
 
 /**
- * Closes an investment (matured or withdrawn early). The gain is recorded as Interest
- * income on `date`. Returns the income transaction id, if any.
+ * Closes an investment (matured or withdrawn early). `received` = what really came back (defaults
+ * to the estimate). A gain is recorded as Interest income on `date`; a loss is kept on the
+ * investment (`received` < principal) so Total money drops — it's never a spend.
+ * Returns the income transaction id, if any.
  */
 export async function closeInvestment(
   db: SQLiteDatabase,
   inv: InvestmentView,
   date: string,
-  opts: { renewed?: boolean } = {}
+  opts: { renewed?: boolean; received?: number } = {}
 ) {
-  const gain = inv.summary.gain;
+  const received = opts.renewed ? null : (opts.received ?? null);
+  const gain = received !== null ? received - inv.summary.invested : inv.summary.gain;
   let txId: number | null = null;
   await db.withTransactionAsync(async () => {
     // When renewed, the interest stays invested in the new one — it isn't cash income.
@@ -238,10 +241,11 @@ export async function closeInvestment(
       txId = res.lastInsertRowId;
     }
     await db.runAsync(
-      "UPDATE investments SET status = 'closed', closed_at = ?, payout_tx_id = ?, renewed = ? WHERE id = ?",
+      "UPDATE investments SET status = 'closed', closed_at = ?, payout_tx_id = ?, renewed = ?, received = ? WHERE id = ?",
       date,
       txId,
       opts.renewed ? 1 : 0,
+      received,
       inv.id
     );
   });

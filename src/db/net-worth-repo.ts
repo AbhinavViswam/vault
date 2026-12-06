@@ -1,6 +1,6 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { summarize } from '@/domain/investments';
+import { instalmentsFromHand, summarize } from '@/domain/investments';
 import { netWorth, openingFor } from '@/domain/net-worth';
 import { toISODate } from '@/lib/dates';
 
@@ -34,15 +34,20 @@ export async function getNetWorth(db: SQLiteDatabase) {
     opening: opening ?? 0,
     totals,
     pots,
-    investments: investments.map((i) => ({
+    investments: investments.map((i) => {
+      // A closed one's principal is what went in up to the day it closed.
+      const invested = i.status === 'closed' ? summarize(i, i.topUps, i.closed_at ?? today).invested : i.summary.invested;
+      return {
       status: i.status,
       renewed: i.renewed === 1,
-      // A closed one's principal is what went in up to the day it closed.
-      invested: i.status === 'closed' ? summarize(i, i.topUps, i.closed_at ?? today).invested : i.summary.invested,
+      invested,
+      loss: i.status === 'closed' && i.received !== null ? Math.max(0, invested - i.received) : 0,
       fromSavings:
         (i.saving_tx_id ? i.amount : 0) + i.topUps.reduce((t, u) => t + (u.transaction_id ? u.amount : 0), 0),
       value: i.summary.value,
-    })),
+      fromHand: instalmentsFromHand(i, toISODate(new Date(i.created_at)), i.status === 'closed' ? (i.closed_at ?? today) : today),
+      };
+    }),
   });
   return { ...result, totals, opening };
 }

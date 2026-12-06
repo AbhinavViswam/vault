@@ -2,13 +2,7 @@ import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 
-import {
-  closeInvestment,
-  getInvestment,
-  removeInvestment,
-  removeTopUp,
-  renewInvestment,
-} from '@/db/investments-repo';
+import { getInvestment, removeInvestment, removeTopUp, renewInvestment } from '@/db/investments-repo';
 import { notifyDataChanged, useQuery } from '@/db/store';
 import { COMPOUNDING_LABEL, flowsUntil, formatRate, KIND_INFO } from '@/domain/investments';
 import { useCurrency } from '@/hooks/use-currency';
@@ -36,40 +30,38 @@ export default function InvestmentScreen() {
   }
 
   const info = KIND_INFO[inv.kind];
-  const s = inv.summary;
   const closed = inv.status === 'closed';
+  // Closed with a real amount: show that, not the estimate.
+  const s =
+    closed && inv.received !== null
+      ? { ...inv.summary, value: inv.received, gain: inv.received - inv.summary.invested }
+      : inv.summary;
   const today = toISODate(new Date());
   const paidCount = info.recurring ? flowsUntil({ ...inv }, [], today).length : 0;
   const gainPct = s.invested > 0 ? ((s.gain / s.invested) * 100).toFixed(1) : '0';
 
   function confirmClose() {
-    const message =
-      s.gain > 0
-        ? `It’s worth ${fmt(s.value)}. The ${fmt(s.gain)} you earned will be added to your income as Interest.`
-        : `It’s worth ${fmt(s.value)}.`;
-    const buttons: AlertButton[] = [{ text: 'Cancel', style: 'cancel' }];
-    if (s.matured && info.maturity === 'required') {
-      buttons.push({
+    const toClose = () => router.push({ pathname: '/investment-close', params: { id: String(inv!.id) } });
+    // Only a matured FD/RD can be renewed — otherwise go straight to "How much did you get back?".
+    if (!(s.matured && info.maturity === 'required')) return toClose();
+    const buttons: AlertButton[] = [
+      { text: 'Cancel', style: 'cancel' },
+      {
         text: 'Renew',
         onPress: async () => {
           const newId = await renewInvestment(db, inv!);
           notifyDataChanged();
           router.replace({ pathname: '/investment', params: { id: String(newId) } });
         },
-      });
-    }
-    buttons.push({
-      text: s.matured ? 'Close' : 'Withdraw',
-      style: 'destructive',
-      onPress: async () => {
-        await closeInvestment(db, inv!, today);
-        notifyDataChanged();
       },
-    });
-    showAlert(s.matured ? `${inv!.name} has matured` : `Withdraw ${inv!.name} early?`, message, buttons, {
-      icon: 'savings',
-      tone: s.matured ? 'brand' : 'warn',
-    });
+      { text: 'Close', style: 'destructive', onPress: toClose },
+    ];
+    showAlert(
+      `${inv!.name} has matured`,
+      `It’s worth ${fmt(s.value)}. Renew it for another term, or close it and take the money.`,
+      buttons,
+      { icon: 'savings', tone: 'brand' },
+    );
   }
 
   function confirmDelete() {
@@ -93,29 +85,29 @@ export default function InvestmentScreen() {
       return;
     }
 
-    showAlert(
-      `Delete “${inv!.name}”?`,
-      'Also remove the savings, account withdrawal or interest entries it created?',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Keep history', onPress: () => runDelete(false) },
-        { text: 'Undo everything', style: 'destructive', onPress: () => runDelete(true) },
-      ]
-    );
+    showAlert(`Delete “${inv!.name}”?`, 'Also remove the savings, account withdrawal or interest entries it created?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Keep history', onPress: () => runDelete(false) },
+      { text: 'Undo everything', style: 'destructive', onPress: () => runDelete(true) },
+    ]);
   }
 
   function confirmRemoveTopUp(topUpId: number, amount: number) {
-    showAlert(`Remove ${fmt(amount)}?`, 'Undoes it completely — including the savings entry or account withdrawal it made — as if it never happened.', [
-      { text: 'Cancel', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: async () => {
-          await removeTopUp(db, topUpId);
-          notifyDataChanged();
+    showAlert(
+      `Remove ${fmt(amount)}?`,
+      'Undoes it completely — including the savings entry or account withdrawal it made — as if it never happened.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove',
+          style: 'destructive',
+          onPress: async () => {
+            await removeTopUp(db, topUpId);
+            notifyDataChanged();
+          },
         },
-      },
-    ]);
+      ],
+    );
   }
 
   return (
@@ -124,7 +116,11 @@ export default function InvestmentScreen() {
       <ScrollView className="flex-1 bg-canvas dark:bg-neutral-950" contentContainerClassName="gap-4 p-5 pb-16">
         <View className="gap-1 rounded-3xl bg-white card-shadow p-5 dark:bg-neutral-900">
           <Text className="text-sm font-semibold uppercase tracking-wide text-muted">
-            {closed ? `Closed ${inv.closed_at ? longDate(inv.closed_at) : ''}` : info.estimate ? 'Worth today (estimate)' : 'Worth today'}
+            {closed
+              ? `Closed ${inv.closed_at ? longDate(inv.closed_at) : ''}`
+              : info.estimate
+                ? 'Worth today (estimate)'
+                : 'Worth today'}
           </Text>
           <Text className="text-4xl font-bold text-ink dark:text-neutral-50">{fmt(s.value)}</Text>
           <Text className={`text-base font-semibold ${s.gain >= 0 ? 'text-income' : 'text-expense'}`}>
@@ -180,8 +176,8 @@ export default function InvestmentScreen() {
 
         {info.estimate && !closed && (
           <Text className="px-1 text-sm text-muted">
-            Market-linked, so this is an estimate at {formatRate(inv.rate_bp)} a year. Type in the real value whenever
-            you check your app or statement.
+            Market-linked, so this is an estimate at {formatRate(inv.rate_bp)} a year. Type in the real value whenever you check
+            your app or statement.
           </Text>
         )}
         <Text className="px-1 text-xs text-muted">Amounts are before tax (TDS not deducted).</Text>
@@ -193,6 +189,9 @@ export default function InvestmentScreen() {
               <Pressable
                 key={t.id}
                 onLongPress={() => confirmRemoveTopUp(t.id, t.amount)}
+                accessibilityHint="Long-press to remove this top-up"
+                accessibilityActions={[{ name: 'longpress', label: 'Remove top-up' }]}
+                onAccessibilityAction={(e) => e.nativeEvent.actionName === 'longpress' && confirmRemoveTopUp(t.id, t.amount)}
                 className="flex-row justify-between py-1">
                 <Text className="text-base text-neutral-700 dark:text-neutral-300">{longDate(t.date)}</Text>
                 <Text className="text-base font-semibold text-saving">+{fmt(t.amount)}</Text>
@@ -205,15 +204,26 @@ export default function InvestmentScreen() {
         {!closed && (
           <View className="gap-2">
             {info.topUps && (
-              <AppButton color="#2563eb" label="+ Add money" onPress={() => router.push({ pathname: '/investment-add', params: { id: String(inv.id), mode: 'add' } })} />
+              <AppButton
+                color="#2563eb"
+                label="+ Add money"
+                onPress={() => router.push({ pathname: '/investment-add', params: { id: String(inv.id), mode: 'add' } })}
+              />
             )}
             {(info.estimate || inv.kind === 'savings') && (
-              <AppButton color="#2563eb" variant="outlined" label="Update current value" onPress={() => router.push({ pathname: '/investment-add', params: { id: String(inv.id), mode: 'value' } })} />
+              <AppButton
+                color="#2563eb"
+                variant="outlined"
+                label="Update current value"
+                onPress={() => router.push({ pathname: '/investment-add', params: { id: String(inv.id), mode: 'value' } })}
+              />
             )}
-            <AppButton variant="outlined" label="Edit" onPress={() => router.push({ pathname: '/investment-edit', params: { id: String(inv.id) } })} />
-            {!s.matured && (
-              <AppButton variant="text" label="Withdraw / close" onPress={confirmClose} />
-            )}
+            <AppButton
+              variant="outlined"
+              label="Edit"
+              onPress={() => router.push({ pathname: '/investment-edit', params: { id: String(inv.id) } })}
+            />
+            {!s.matured && <AppButton variant="text" label="Withdraw / close" onPress={confirmClose} />}
           </View>
         )}
 

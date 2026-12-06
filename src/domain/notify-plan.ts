@@ -4,8 +4,9 @@
  *
  * Tone: fun & cheeky. Max 3 a day (bills/maturities due today always get through).
  */
+import { friendlyFor } from './friendly';
 
-export type NotifyGroup = 'habits' | 'spending' | 'good' | 'money';
+export type NotifyGroup = 'habits' | 'spending' | 'good' | 'money' | 'friendly';
 
 export type Planned = {
   id: string;
@@ -40,6 +41,8 @@ export type PlanInput = {
   /** How the user gets paid (missing = monthly salary). */
   payFrequency?: 'monthly' | 'weekly' | 'daily' | 'irregular';
   todayBudget: number | null;
+  /** Tomorrow's budget if nothing more is spent today (same maths as Today's screen). */
+  tomorrowBudget?: number | null;
   todayLeft: number | null;
   spentToday: number;
   customDaily: number | null;
@@ -123,16 +126,19 @@ export function planNotifications(input: PlanInput): Planned[] {
 
   // ── Daily habits: evening log reminder + streak at risk ─────────
   if (groups.habits) {
+    // Every evening, logged or not (owner's choice) — and never dropped by the 3-a-day limit.
     for (const day of [today, tomorrow]) {
       const logged = day === today && input.streak.loggedToday;
-      if (logged) continue;
       out.push({
         id: `log-${day}`,
         group: 'habits',
         priority: 4,
+        critical: true,
         at: at(day, logH, logM),
-        title: 'Spent anything today? 🧾',
-        body: 'Tea, auto, that “small” online order… log it in 5 seconds before it escapes your memory.',
+        title: logged ? 'Anything else today? 🧾' : 'Spent anything today? 🧾',
+        body: logged
+          ? 'Nice logging today. Missed a tea, an auto or a quick UPI? Add it before bed.'
+          : 'Tea, auto, that “small” online order… log it in 5 seconds before it escapes your memory.',
         url: '/quick-log',
       });
     }
@@ -367,18 +373,30 @@ export function planNotifications(input: PlanInput): Planned[] {
     }
   }
 
-  return limitPerDay(
-    out.filter((n) => n.at.getTime() > input.now.getTime() + 60_000),
-    input.today,
-    input.sentToday
+  // ── Friendly nudge: one a day around noon, outside the daily limit ──
+  const friendly: Planned[] = [];
+  if (groups.friendly) {
+    for (const day of [today, tomorrow]) {
+      const f = friendlyFor(day);
+      friendly.push({ id: `friendly-${day}`, group: 'friendly', priority: 1, at: at(day, 12), ...f });
+    }
+  }
+
+  const soon = (n: Planned) => n.at.getTime() > input.now.getTime() + 60_000;
+  return [...limitPerDay(out.filter(soon), input.today, input.sentToday), ...friendly.filter(soon)].sort(
+    (a, b) => a.at.getTime() - b.at.getTime()
   );
 }
 
 /** Estimate of tomorrow's daily budget if nothing else is spent today. */
-export function tomorrowBudget(input: Pick<PlanInput, 'customDaily' | 'todayBudget' | 'daysLeft' | 'spentToday'>) {
+export function tomorrowBudget(
+  input: Pick<PlanInput, 'customDaily' | 'todayBudget' | 'daysLeft' | 'spentToday' | 'tomorrowBudget'>
+) {
+  // Worked out by Today's own maths when available, so the notification matches the screen.
+  if (input.tomorrowBudget !== undefined) return input.tomorrowBudget;
   if (input.customDaily !== null) return input.customDaily;
   if (input.todayBudget === null || input.daysLeft <= 1) return null;
-  return Math.max(0, Math.floor((input.todayBudget * input.daysLeft - input.spentToday) / (input.daysLeft - 1)));
+  return Math.max(0, Math.floor((input.todayBudget * input.daysLeft - input.spentToday) / (input.daysLeft - 1) / 100) * 100);
 }
 
 /** Keeps at most DAILY_LIMIT per day (critical ones always), highest priority first. */

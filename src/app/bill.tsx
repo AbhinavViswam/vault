@@ -13,6 +13,8 @@ import { minorToInput, parseMoney } from '@/lib/money';
 import { usePalette } from '@/lib/palette';
 import { showAlert } from '@/components/alert';
 import { AppButton } from '@/components/button';
+import { useSaveGuard } from '@/hooks/use-save-guard';
+import { RemovedNotice } from '@/components/removed-notice';
 
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
@@ -27,12 +29,14 @@ export default function BillScreen() {
   return (
     <>
       <Stack.Screen options={{ title: billId ? 'Edit bill' : 'New bill' }} />
-      {bill !== undefined && categories && <BillForm bill={bill} categories={categories} />}
+      {billId && bill === null && <RemovedNotice what="This bill" />}
+      {bill !== undefined && !(billId && bill === null) && categories && <BillForm bill={bill} categories={categories} />}
     </>
   );
 }
 
 function BillForm({ bill, categories }: { bill: BillWithCategory | null; categories: Category[] }) {
+  const { busy, guard } = useSaveGuard();
   const db = useSQLiteContext();
   const colors = usePalette();
   const [name, setName] = useState(bill?.name ?? '');
@@ -50,6 +54,8 @@ function BillForm({ bill, categories }: { bill: BillWithCategory | null; categor
     paddingVertical: 12,
     width: '100%' as const,
   };
+
+  const saveOnce = guard(save);
 
   async function save() {
     const amount = parseMoney(amountText);
@@ -140,7 +146,7 @@ function BillForm({ bill, categories }: { bill: BillWithCategory | null; categor
 
       {error && <Text className="text-sm text-expense">{error}</Text>}
 
-      <AppButton label={bill ? 'Save' : 'Add bill'} onPress={save} />
+      <AppButton label={bill ? 'Save' : 'Add bill'} busy={busy} onPress={saveOnce} />
       {bill && (
         <AppButton color="#e11d48" variant="text" label="Stop tracking this bill" onPress={remove} />
       )}
