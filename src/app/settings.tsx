@@ -31,7 +31,26 @@ import {
 } from '@/notifications/reminders';
 import { canScheduleExactAlarms, openExactAlarmSettings } from '@/lib/native';
 import { confirmDeleteDriveBackup, confirmRestoreFromDrive, formatSyncWhen, promptDriveConnectResult } from '@/sync/prompts';
-import { connectGoogleDrive, disconnectGoogleDrive, pushToDrive, setAutoSync, useSyncState } from '@/sync/sync';
+import {
+  connectGoogleDrive,
+  disconnectGoogleDrive,
+  pushToDrive,
+  setAutoSync,
+  setSyncFrequency,
+  useSyncState,
+  type SyncFrequency,
+} from '@/sync/sync';
+
+const SYNC_FREQUENCY_LABEL: Record<SyncFrequency, string> = {
+  change: 'After every change',
+  hourly: 'Every hour',
+  daily: 'Once a day',
+};
+const SYNC_FREQUENCY_NOTE: Record<SyncFrequency, string> = {
+  change: 'Changes upload automatically.',
+  hourly: 'Changes upload at most once an hour.',
+  daily: 'Changes upload once a day.',
+};
 
 const PAYDAY_DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
@@ -69,7 +88,9 @@ export default function SettingsScreen() {
   }, [db]);
   const { data: customDaily } = useQuery('dailyBudget', getCustomDailyBudget);
   const [pickingTime, setPickingTime] = useState(false);
-  const [choosing, setChoosing] = useState<'currency' | 'payday' | 'frequency' | 'weekday' | null>(null);
+  const [choosing, setChoosing] = useState<'currency' | 'payday' | 'frequency' | 'weekday' | 'syncFrequency' | null>(
+    null,
+  );
 
   async function onToggleFlag(key: ReminderFlag, enabled: boolean) {
     const ok = await setReminderFlag(db, key, enabled);
@@ -296,7 +317,9 @@ export default function SettingsScreen() {
       ? 'Another device changed your Drive backup. Tap “Sync now” to choose which copy to keep.'
       : sync.error
         ? `Last sync failed: ${sync.error}`
-        : 'Stored privately in a hidden Vault folder in your Google Drive. Changes upload automatically.';
+        : `Stored privately in a hidden Vault folder in your Google Drive. ${
+            sync.autoSync ? SYNC_FREQUENCY_NOTE[sync.frequency] : 'Tap “Sync now” to upload changes.'
+          }`;
 
   return (
     <View className="flex-1 bg-canvas dark:bg-neutral-950">
@@ -470,6 +493,15 @@ export default function SettingsScreen() {
                 value={sync.autoSync}
                 onChange={(v) => setAutoSync(db, v)}
               />,
+              sync.autoSync && (
+                <NavRow
+                  key="freq"
+                  icon="schedule"
+                  label="Sync how often"
+                  value={SYNC_FREQUENCY_LABEL[sync.frequency]}
+                  onPress={() => setChoosing('syncFrequency')}
+                />
+              ),
               <NavRow key="now" icon="sync" label="Sync now" disabled={working} onPress={onSyncNow} />,
               <NavRow
                 key="pull"
@@ -522,6 +554,17 @@ export default function SettingsScreen() {
         options={PAY_FREQUENCIES.map((f) => ({ value: f, label: PAY_FREQUENCY_LABEL[f] }))}
         value={schedule.frequency}
         onSelect={onChangeFrequency}
+        onClose={() => setChoosing(null)}
+      />
+      <ChoiceSheet
+        visible={choosing === 'syncFrequency'}
+        title="Sync to Drive how often?"
+        options={(Object.keys(SYNC_FREQUENCY_LABEL) as SyncFrequency[]).map((f) => ({
+          value: f,
+          label: SYNC_FREQUENCY_LABEL[f],
+        }))}
+        value={sync.frequency}
+        onSelect={(f) => setSyncFrequency(db, f)}
         onClose={() => setChoosing(null)}
       />
       <ChoiceSheet

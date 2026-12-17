@@ -22,11 +22,17 @@ import { isGoogleSignInAvailable, restoreGoogleSession, signInWithGoogle, signOu
 // Device-local settings (prefix `sync.` — excluded from backups).
 const K = {
   autoSync: 'sync.autoSync',
+  frequency: 'sync.frequency',
   lastSyncAt: 'sync.lastSyncAt',
   remoteModifiedTime: 'sync.remoteModifiedTime',
   lastHash: 'sync.lastHash',
   conflict: 'sync.conflict',
 } as const;
+
+/** How often auto-sync uploads: soon after every change, or at most once an hour / a day. */
+export type SyncFrequency = 'change' | 'hourly' | 'daily';
+const FREQUENCIES: SyncFrequency[] = ['change', 'hourly', 'daily'];
+const MIN_GAP_MS: Record<SyncFrequency, number> = { change: 0, hourly: 3_600_000, daily: 86_400_000 };
 
 export type SyncState = {
   /** Native Google Sign-In is present (false in Expo Go). */
@@ -36,6 +42,7 @@ export type SyncState = {
   user: GoogleUser | null;
   busy: boolean;
   autoSync: boolean;
+  frequency: SyncFrequency;
   lastSyncAt: string | null;
   /** Drive was changed (or deleted) by another device since our last sync — auto-sync pauses. */
   conflict: boolean;
@@ -50,6 +57,7 @@ let state: SyncState = {
   user: null,
   busy: false,
   autoSync: true,
+  frequency: 'change',
   lastSyncAt: null,
   conflict: false,
   remoteDeleted: false,
@@ -104,13 +112,15 @@ async function recordSync(db: SQLiteDatabase, remote: RemoteFile, backup: VaultB
 
 /** Loads persisted sync settings and restores the Google session. Call once on startup. */
 export async function initSync(db: SQLiteDatabase) {
-  const [autoSync, lastSyncAt, conflict] = await Promise.all([
+  const [autoSync, frequency, lastSyncAt, conflict] = await Promise.all([
     getSetting(db, K.autoSync),
+    getSetting(db, K.frequency),
     getSetting(db, K.lastSyncAt),
     getSetting(db, K.conflict),
   ]);
   update({
     autoSync: autoSync !== '0',
+    frequency: FREQUENCIES.includes(frequency as SyncFrequency) ? (frequency as SyncFrequency) : 'change',
     lastSyncAt,
     conflict: conflict === '1' || conflict === 'deleted',
     remoteDeleted: conflict === 'deleted',
@@ -233,9 +243,29 @@ export function pullFromDrive(db: SQLiteDatabase) {
   });
 }
 
-/** Background sync: uploads only if signed in, enabled, set up, conflict-free and changed. */
+/** True when the chosen frequency allows another upload now. */
+export function isSyncDue(s: Pick<SyncState, 'frequency' | 'lastSyncAt'>, now = new Date()) {
+  if (!s.lastSyncAt) return false;
+  return now.getTime() - new Date(s.lastSyncAt).getTime() >= MIN_GAP_MS[s.frequency];
+}
+
+const BUSY_RETRY_MS = 30_000;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Background sync: uploads only if signed in, enabled, set up, conflict-free, due (per the
+ * chosen frequency) and changed. If Drive is busy right now, tries once more a little later.
+ */
 export async function autoSync(db: SQLiteDatabase) {
-  if (!state.user || !state.autoSync || !state.lastSyncAt || state.conflict || state.busy) return;
+  if (!state.user || !state.autoSync || !state.lastSyncAt || state.conflict) return;
+  if (!isSyncDue(state)) return;
+  if (state.busy) {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      autoSync(db).catch(() => {});
+    }, BUSY_RETRY_MS);
+    return;
+  }
   // Runs in the background — never let an error escape as an unhandled rejection.
   try {
     const backup = await createBackup(db);
@@ -249,6 +279,11 @@ export async function autoSync(db: SQLiteDatabase) {
 export async function setAutoSync(db: SQLiteDatabase, enabled: boolean) {
   await setSetting(db, K.autoSync, enabled ? '1' : '0');
   update({ autoSync: enabled });
+}
+
+export async function setSyncFrequency(db: SQLiteDatabase, frequency: SyncFrequency) {
+  await setSetting(db, K.frequency, frequency);
+  update({ frequency });
 }
 
 export function disconnectGoogleDrive(db: SQLiteDatabase) {

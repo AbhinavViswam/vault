@@ -1,14 +1,23 @@
 import { beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { getSetting } from '@/db/repo';
+import { getSetting, setSetting } from '@/db/repo';
 import { migrateDbIfNeeded } from '@/db/schema';
 import { clearAlerts, dismissCurrentAlert, getCurrentAlert } from '@/domain/alert';
 
 import * as drive from './drive';
 import * as auth from './google-auth';
 import { confirmDeleteDriveBackup, promptDriveConnectResult } from './prompts';
-import { autoSync, connectGoogleDrive, deleteDriveBackup, disconnectGoogleDrive, getSyncState, resetDriveAsNew } from './sync';
+import {
+  autoSync,
+  connectGoogleDrive,
+  deleteDriveBackup,
+  disconnectGoogleDrive,
+  getSyncState,
+  isSyncDue,
+  resetDriveAsNew,
+  setSyncFrequency,
+} from './sync';
 
 jest.mock('expo-sqlite', () => ({
   useSQLiteContext: jest.fn(),
@@ -220,6 +229,55 @@ describe('Google Drive sync & deletion', () => {
 
     await autoSync(db);
     expect(mockedDrive.uploadBackupFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('Sync frequency', () => {
+  const uploaded = { id: 'file-new', modifiedTime: '2026-12-03T12:00:00.000Z', size: '200' };
+
+  async function syncedWithLocalChange() {
+    await connectGoogleDrive(db);
+    await resetDriveAsNew(db);
+    mockedDrive.findBackupFile.mockResolvedValue(uploaded);
+    mockedDrive.uploadBackupFile.mockClear();
+    await setSetting(db, 'currency', 'USD'); // something that is part of the backup
+  }
+
+  test('isSyncDue follows the chosen gap', () => {
+    const now = new Date('2026-12-10T12:00:00.000Z');
+    const at = (iso: string) => ({ lastSyncAt: iso });
+    expect(isSyncDue({ frequency: 'change', ...at('2026-12-10T11:59:59.000Z') }, now)).toBe(true);
+    expect(isSyncDue({ frequency: 'hourly', ...at('2026-12-10T11:30:00.000Z') }, now)).toBe(false);
+    expect(isSyncDue({ frequency: 'hourly', ...at('2026-12-10T11:00:00.000Z') }, now)).toBe(true);
+    expect(isSyncDue({ frequency: 'daily', ...at('2026-12-10T00:00:00.000Z') }, now)).toBe(false);
+    expect(isSyncDue({ frequency: 'daily', ...at('2026-12-09T12:00:00.000Z') }, now)).toBe(true);
+    expect(isSyncDue({ frequency: 'change', lastSyncAt: null }, now)).toBe(false);
+  });
+
+  test('"After every change" uploads a local change', async () => {
+    await syncedWithLocalChange();
+    await setSyncFrequency(db, 'change');
+    await autoSync(db);
+    expect(mockedDrive.uploadBackupFile).toHaveBeenCalledTimes(1);
+  });
+
+  test('"Once a day" waits until a day has passed since the last sync', async () => {
+    await syncedWithLocalChange();
+    await setSyncFrequency(db, 'daily');
+    expect(await getSetting(db, 'sync.frequency')).toBe('daily');
+
+    await autoSync(db); // synced just now → not due
+    expect(mockedDrive.uploadBackupFile).not.toHaveBeenCalled();
+
+    const later = new Date(Date.now() + 25 * 3_600_000);
+    jest.useFakeTimers({ now: later, doNotFake: ['setTimeout', 'setImmediate', 'nextTick'] });
+    try {
+      await autoSync(db);
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(mockedDrive.uploadBackupFile).toHaveBeenCalledTimes(1);
+    await setSyncFrequency(db, 'change');
   });
 });
 

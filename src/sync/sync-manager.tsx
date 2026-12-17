@@ -10,6 +10,7 @@ import { sendInstantAlerts, syncReminders, useNotificationRouting } from '@/noti
 import { autoSync, initSync } from './sync';
 
 const DEBOUNCE_MS = 15_000;
+const DUE_CHECK_MS = 10 * 60_000;
 
 /** Headless component: restores the Google session, keeps Drive up to date, re-syncs reminders. */
 export function SyncManager() {
@@ -59,6 +60,10 @@ export function SyncManager() {
     };
     scheduleMidnight();
 
+    // "Every hour" / "Once a day": edits made before the gap is up wait for this check
+    // (autoSync returns early when not due, or when nothing changed).
+    const dueCheck = setInterval(flush, DUE_CHECK_MS);
+
     // …and right away when the app is backgrounded.
     const appState = AppState.addEventListener('change', (s) => {
       if (s === 'background') flush();
@@ -68,6 +73,7 @@ export function SyncManager() {
         refreshViews();
         scheduleMidnight();
         syncReminders(db).catch(() => {});
+        flush(); // a sync that came due while the app was away
       }
     });
 
@@ -75,6 +81,7 @@ export function SyncManager() {
       clearTimeout(timer);
       clearTimeout(reminderTimer);
       clearTimeout(midnightTimer);
+      clearInterval(dueCheck);
       unsubscribe();
       appState.remove();
     };

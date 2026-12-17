@@ -20,9 +20,9 @@ import { afterIncomeLogged } from '@/pay/after-income';
 import { useSaveGuard } from '@/hooks/use-save-guard';
 
 /** Saving is done from the Savings tab (pots & goals) — the + sheet is just for money in and out. */
-const TYPES: { type: TxType; label: string; placeholder: string }[] = [
-  { type: 'expense', label: 'Spend', placeholder: 'tea 30' },
-  { type: 'income', label: 'Income', placeholder: 'freelance 5000' },
+const TYPES: { type: TxType; label: string; action: string; done: string; placeholder: string }[] = [
+  { type: 'expense', label: 'Spend', action: 'Spend', done: 'spent', placeholder: 'tea 30' },
+  { type: 'income', label: 'Income', action: 'Add', done: 'added', placeholder: 'freelance 5000' },
 ];
 
 /** The quick-add sheet behind the floating + button. */
@@ -67,7 +67,7 @@ export default function QuickLogScreen() {
     notifyDataChanged();
     if (type === 'income') afterIncomeLogged(db, { id, amount: parsed.amount, date });
     if (addAnother) {
-      setSaved(`${parsed.note || category.name} · ${formatMoney(parsed.amount, currency)} saved`);
+      setSaved(`${parsed.note || category.name} · ${formatMoney(parsed.amount, currency)} ${meta.done}`);
       setText('');
       setPickedId(null);
       inputRef.current?.clear();
@@ -168,10 +168,10 @@ export default function QuickLogScreen() {
 
       {saved && <Text className="text-sm font-medium text-income">✓ {saved}</Text>}
 
-      <AppButton label={parsed.amount ? `Save ${formatMoney(parsed.amount, currency)}` : 'Save'} disabled={!canSave} busy={busy} onPress={() => saveOnce(false)} />
+      <AppButton label={parsed.amount ? `${meta.action} ${formatMoney(parsed.amount, currency)}` : meta.action} disabled={!canSave} busy={busy} onPress={() => saveOnce(false)} />
       <View className="flex-row justify-between">
         <Pressable hitSlop={8} onPress={() => save(true)} disabled={!canSave}>
-          <Text className={`text-sm font-semibold ${canSave ? 'text-brand' : 'text-muted'}`}>Save & add another</Text>
+          <Text className={`text-sm font-semibold ${canSave ? 'text-brand' : 'text-muted'}`}>{meta.action} & add another</Text>
         </Pressable>
         <Pressable hitSlop={8} onPress={() => router.replace({ pathname: '/transaction', params: { type } })}>
           <Text className="text-sm font-semibold text-brand">More details →</Text>
