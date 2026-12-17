@@ -265,6 +265,7 @@ Client IDs are public identifiers; **never** commit/print the client secret. Det
 ## 10. Status & next steps
 
 Done and verified on device: everything in §3 up to app lock, icon/splash, release APK 1.0.0, Drive sync. 1.0.1 fixes a crash after deleting a savings pot (not R8-related; R8 stays on).
+Release **1.3.0** (versionCode 9, 2026-12-17, `release/Vault-1.3.0.apk`, Vault key): Drive "Sync how often" + background Drive sync, quick-log buttons Spend/Add.
 Built in code, **needs on-phone verification**: smart notifications (incl. weekly Drive backup reminder),
 savings pots, 6-step onboarding, funding picker, pay types (daily/weekly/irregular earned budget, 2026-12-03), delete-investment undo option, custom themed alert dialogs
 (`AlertHost`/`showAlert`), bug fixes from 2026-12-02 (tests cover the maths, alert model & SQLite repos).
